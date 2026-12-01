@@ -16,6 +16,7 @@ import TextHeader from '../../Components/headers/TextHeader';
 import RNBluetoothClassic from 'react-native-bluetooth-classic';
 import CustomButton from '../../Components/CustomButton';
 import Toast from 'react-native-simple-toast';
+import MapWebViewModal from '../../Components/MapWebViewModal';
 
 const h = Dimensions.get('screen').height
 const w = Dimensions.get('screen').width
@@ -29,19 +30,44 @@ const CurrentDeliveryScreen = ({ navigation }) => {
   );
   const type = user?.email == 'kitchen@example.com' ? 'kitchen' : null;
   const [refreshing, setRefreshing] = useState(false);
+  const [mapModal, setMapModal] = useState({
+    visible: false,
+    url: '',
+    address: '',
+  });
 
   useFocusEffect(
     useCallback(() => {
-
       navigation.getParent()?.setOptions({
         tabBarStyle: { display: 'flex', backgroundColor: Colors.primary },
         swipeEnabled: true,
       });
-    }),
+      if (user?.id) {
+        dispatch(getRiderOrders('shipped', user.id, setLoad));
+      }
+    }, [dispatch, navigation, user?.id]),
   );
-  useEffect(() => {
-    dispatch(getRiderOrders('shipped', user?.id, setLoad));
-  }, [])
+
+  const openInGoogleMaps = item => {
+    const addressParts = [
+      item?.Shipping_address_2,
+      item?.Shipping_city,
+      item?.Shipping_postal_code,
+    ]
+      .map(part => (part ? String(part).trim() : ''))
+      .filter(Boolean);
+    const fullAddress = addressParts.join(', ');
+    if (!fullAddress) {
+      Toast.show('Destination address not available', Toast.SHORT);
+      return;
+    }
+    const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(fullAddress)}`;
+    setMapModal({
+      visible: true,
+      url,
+      address: fullAddress,
+    });
+  };
 
   async function requestBluetoothPermissions() {
     if (Platform.OS === 'android' && Platform.Version >= 31) {
@@ -135,6 +161,8 @@ const CurrentDeliveryScreen = ({ navigation }) => {
             return (
               <ListComponent
                 item={item}
+                showStatus={true}
+                onMapPress={() => openInGoogleMaps(item)}
                 onPress={() =>
                   navigation.navigate('Order Details', { order: item, type })
                 }
@@ -171,6 +199,13 @@ const CurrentDeliveryScreen = ({ navigation }) => {
           }}
         />
       )}
+
+      <MapWebViewModal
+        visible={mapModal.visible}
+        url={mapModal.url}
+        address={mapModal.address}
+        onClose={() => setMapModal({ visible: false, url: '', address: '' })}
+      />
     </Body>
   );
 };

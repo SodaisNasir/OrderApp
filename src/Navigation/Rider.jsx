@@ -5,6 +5,7 @@ import { createStackNavigator } from '@react-navigation/stack';
 // import RiderDashBoard from '../Screens/Rider/RiderDashBoard';
 import AllOrdersScreen from '../Screens/Orders/InProgressOrders';
 import SettingsScreen from '../Screens/Common/Settings';
+import ShiftManagement from '../Screens/Rider/ShiftManagement';
 import { scale } from 'react-native-size-matters';
 import { Colors } from '../../important/Colors';
 import CurrentDeliveryScreen from '../Screens/Rider/CurrentDelivery';
@@ -118,6 +119,30 @@ export const RiderTabs = () => {
           }}
           name="All Deliveries"
           component={AllDeliveriesStack}
+        />
+        <BottomTab.Screen
+          options={{
+            headerShown: false,
+            tabBarShowLabel: false,
+            tabBarIcon: ({ color, focused }) => (
+              <View
+                style={[
+                  styles.tabbar,
+                  { backgroundColor: focused ? Colors.white : Colors.primary },
+                ]}>
+                <Image
+                  resizeMode="contain"
+                  style={{
+                    flex: 1,
+                    tintColor: focused ? Colors.primary : Colors.white,
+                  }}
+                  source={require('../assets/tab/clock.png')}
+                />
+              </View>
+            ),
+          }}
+          name="Shift Management"
+          component={ShiftManagement}
         />
         <BottomTab.Screen
           options={{

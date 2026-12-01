@@ -3,9 +3,10 @@ import {StyleSheet, View, Text, FlatList, RefreshControl} from 'react-native';
 import {Colors} from '../../../important/Colors';
 import {moderateScale, scale, verticalScale} from 'react-native-size-matters';
 import {ListComponent} from '../../Components/ListComponent';
+import OrderStatusModal from '../../Components/OrderStatusModal';
 import {useFocusEffect} from '@react-navigation/native';
 import {useDispatch, useSelector} from 'react-redux';
-import {getOrders} from '../../Redux/Reducers/Actions';
+import {changeOrderStatus, getOrders} from '../../Redux/Reducers/Actions';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 const InProgressOrdersScreen = ({navigation}) => {
@@ -13,7 +14,9 @@ const InProgressOrdersScreen = ({navigation}) => {
 
   const user = useSelector(state => state.auth?.userDetails);
   const inprogressOrders = useSelector(state => state.auth?.inProgressOrders);
-    const [isRefreshing, setIsRefreshing] = useState(false)
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [statusModalOrder, setStatusModalOrder] = useState(null);
+  const [statusUpdating, setStatusUpdating] = useState(false);
 
   const type = user?.role_id == '1' ? 'kitchen' : null;
 
@@ -46,6 +49,7 @@ const InProgressOrdersScreen = ({navigation}) => {
         renderItem={({item}) => (
           <ListComponent
             item={item}
+            onActionPress={() => setStatusModalOrder(item)}
             onPress={() =>
               navigation.navigate('Order Details', {order: item, type})
             }
@@ -80,6 +84,25 @@ const InProgressOrdersScreen = ({navigation}) => {
             </Text>
           </View>
         }
+      />
+      <OrderStatusModal
+        visible={!!statusModalOrder}
+        order={statusModalOrder}
+        loading={statusUpdating}
+        onClose={() => setStatusModalOrder(null)}
+        onSelectStatus={status => {
+          if (!statusModalOrder?.id) {
+            return;
+          }
+          dispatch(
+            changeOrderStatus(
+              status,
+              statusModalOrder.id,
+              setStatusUpdating,
+              () => setStatusModalOrder(null),
+            ),
+          );
+        }}
       />
     </View>
   );

@@ -15,11 +15,13 @@ import { useDispatch, useSelector } from 'react-redux';
 import CustomButton from '../../Components/CustomButton';
 import { Colors } from '../../../important/Colors';
 import {
+  changeOrderStatus,
   getOrders,
   getRiderDeliveries,
   updateOrderStatus,
 } from '../../Redux/Reducers/Actions';
 import { ListComponent } from '../../Components/ListComponent';
+import OrderStatusModal from '../../Components/OrderStatusModal';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import Toast from 'react-native-simple-toast';
@@ -56,6 +58,8 @@ const NewOrdersScreen = ({ navigation }) => {
 
 
   const [kitchenSlip, setkitchenSlip] = useState(false)
+  const [statusModalOrder, setStatusModalOrder] = useState(null);
+  const [statusUpdating, setStatusUpdating] = useState(false);
 
 
 
@@ -1054,6 +1058,7 @@ const NewOrdersScreen = ({ navigation }) => {
         renderItem={({ item }) => (
           <ListComponent
             item={item}
+            onActionPress={() => setStatusModalOrder(item)}
             onPress={() =>
               navigation.navigate('Order Details', { order: item, type })
             }
@@ -1147,6 +1152,25 @@ const NewOrdersScreen = ({ navigation }) => {
         setSelectedMac={setSelectedMac}
         modalVisible={modalVisible}
         setModalVisible={setModalVisible}
+      />
+      <OrderStatusModal
+        visible={!!statusModalOrder}
+        order={statusModalOrder}
+        loading={statusUpdating}
+        onClose={() => setStatusModalOrder(null)}
+        onSelectStatus={status => {
+          if (!statusModalOrder?.id) {
+            return;
+          }
+          dispatch(
+            changeOrderStatus(
+              status,
+              statusModalOrder.id,
+              setStatusUpdating,
+              () => setStatusModalOrder(null),
+            ),
+          );
+        }}
       />
     </View>
   );

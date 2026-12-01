@@ -65,15 +65,15 @@ export const Navigator = () => {
         return <AuthNavigator />;
     }
 
-    // Kitchen User
-    if (user?.role_id == user?.role_id) {
+  
+    if (user?.role_id == 1) {
         return <KitchenTabs />;
     }
 
     // Rider User
-    // if (user?.role_id == 2) {
-    //     return <RiderTabs />;
-    // }
+    if (user?.role_id == 2) {
+        return <RiderTabs />;
+    }
 
     return null;
 };

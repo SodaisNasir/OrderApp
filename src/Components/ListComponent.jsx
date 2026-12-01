@@ -8,7 +8,13 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 import LinearGradient from 'react-native-linear-gradient';
 import { PoppinsFont } from '../Constants/fonts';
 
-export const ListComponent = ({ item, onPress }) => {
+export const ListComponent = ({
+  item,
+  onPress,
+  showStatus = false,
+  onMapPress = null,
+  onActionPress = null,
+}) => {
   const productImg = item?.order_details?.product?.[0]?.product_details?.img;
   const dealImg = item?.order_details?.deals?.[0]?.deal_details?.deal_image;
 
@@ -85,7 +91,7 @@ export const ListComponent = ({ item, onPress }) => {
               source={image_Url ? { uri: `${imageUrl}${image_Url}` } : DefaultImg}
             />
           </View>
-          <View style={{ justifyContent: 'center' }}>
+          <View style={{ flex: 1, justifyContent: 'center', paddingRight: scale(8) }}>
 
             <Text
               style={{
@@ -110,23 +116,62 @@ export const ListComponent = ({ item, onPress }) => {
                   {
                     color: Colors.textLighestGrey,
                   },
-                ]}>
+                ]}
+                numberOfLines={1}>
                 {item?.Shipping_postal_code}
+                {item?.Shipping_address_2 ? ` - ${item.Shipping_address_2}` : ''}
               </Text>
             </View>
-            <View style={{ flexDirection: 'row' }}>
-              <Text
-                style={{
-                  fontSize: scale(14),
-                  color: Colors.textBlue,
-                }}>{`€${item.order_total_price}`}</Text>
-              <Text
-                style={{
-                  marginLeft:10,
-                  fontSize: scale(14),
-                  color: Colors.textBlue,
-                }}>{`Order #: ${item.id}`}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <Text
+                  style={{
+                    fontSize: scale(14),
+                    color: Colors.textBlue,
+                  }}>{`€${item.order_total_price}`}</Text>
+                <Text
+                  style={{
+                    marginLeft: 10,
+                    fontSize: scale(14),
+                    color: Colors.textBlue,
+                  }}>{`Order #: ${item.id}`}</Text>
+              </View>
 
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                {showStatus && !!item?.status && (
+                  <View style={styles.statusBadge}>
+                    <Text style={styles.statusBadgeText}>
+                      {String(item.status).toUpperCase()}
+                    </Text>
+                  </View>
+                )}
+                {!!onMapPress && (
+                  <TouchableOpacity
+                    onPress={onMapPress}
+                    activeOpacity={0.75}
+                    style={styles.mapBtn}>
+                    <Ionicons
+                      name="navigate-outline"
+                      size={scale(12)}
+                      color={Colors.white}
+                    />
+                    <Text style={styles.mapBtnText}>Map</Text>
+                  </TouchableOpacity>
+                )}
+                {!!onActionPress && (
+                  <TouchableOpacity
+                    onPress={onActionPress}
+                    activeOpacity={0.75}
+                    style={styles.actionMoreBtn}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                    <Ionicons
+                      name="ellipsis-horizontal"
+                      size={scale(15)}
+                      color={Colors.black}
+                    />
+                  </TouchableOpacity>
+                )}
+              </View>
             </View>
 
           </View>
@@ -198,10 +243,48 @@ const styles = StyleSheet.create({
     width: 100,
   },
   wrapper_img: {
+    flex: 1,
     gap: 5,
     flexDirection: 'row',
   },
   pro_text: {
     fontSize: 10,
+  },
+  statusBadge: {
+    backgroundColor: '#FFF3E0',
+    borderWidth: 1,
+    borderColor: '#FFB74D',
+    paddingHorizontal: scale(6),
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  statusBadgeText: {
+    fontSize: scale(9),
+    fontFamily: PoppinsFont.Poppins600,
+    color: '#E65100',
+  },
+  mapBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: Colors.primary,
+    paddingHorizontal: scale(8),
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  mapBtnText: {
+    fontSize: scale(10),
+    fontFamily: PoppinsFont.Poppins600,
+    color: Colors.white,
+  },
+  actionMoreBtn: {
+    paddingHorizontal: scale(7),
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#D1D5DB',
+    backgroundColor: '#F9FAFB',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
 });

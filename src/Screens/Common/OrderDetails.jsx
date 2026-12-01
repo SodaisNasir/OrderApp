@@ -19,10 +19,13 @@ import CustomButton from '../../Components/CustomButton';
 import TimeModal from '../../Components/TimeModal';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import Ionicons from 'react-native-vector-icons/Ionicons';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import DefaultImg from '../../assets/tab/deal.jpg';
 import RNHTMLtoPDF from 'react-native-html-to-pdf';
 import RNPrint from 'react-native-print';
 import { QRCodeUrl, apiUrl, imageUrl } from '../../../important/Urls';
-import { getPDFData, orderDelivrdAPI, updateOrderStatus } from '../../Redux/Reducers/Actions';
+import { changeOrderStatus, getPDFData, orderDelivrdAPI, updateOrderStatus } from '../../Redux/Reducers/Actions';
+import OrderStatusModal from '../../Components/OrderStatusModal';
 import { useDispatch } from 'react-redux';
 import ThermalPrinter from 'react-native-thermal-printer';
 // import { BluetoothStateManager } from "react-native-bluetooth-state-manager";
@@ -31,6 +34,7 @@ import Toast from 'react-native-simple-toast';
 import RNBluetoothClassic from 'react-native-bluetooth-classic';
 import BluetoothModal from '../../Components/Modal/BluetoothModal';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import MapWebViewModal from '../../Components/MapWebViewModal';
 
 const OrderDetailsScreen = ({ navigation, route }) => {
   const [loading, setLoading] = useState(false);
@@ -39,6 +43,13 @@ const OrderDetailsScreen = ({ navigation, route }) => {
   const [devices, setDevices] = useState([]);
   const [selectedMac, setSelectedMac] = useState(null);
   const [modalVisible, setModalVisible] = useState(false);
+  const [mapModal, setMapModal] = useState({
+    visible: false,
+    url: '',
+    address: '',
+  });
+  const [statusModalVisible, setStatusModalVisible] = useState(false);
+  const [statusUpdating, setStatusUpdating] = useState(false);
   const order = route.params.order;
   const accountType = route.params.type;
   const [pdfData, setpdfData] = useState(null);
@@ -58,6 +69,9 @@ const OrderDetailsScreen = ({ navigation, route }) => {
 
   useFocusEffect(
     useCallback(() => {
+      console.log('ORDER DETAILS FULL ==>', JSON.stringify(order, null, 2));
+      console.log('ORDER PRODUCTS ==>', JSON.stringify(order?.order_details?.product, null, 2));
+      console.log('ORDER DEALS ==>', JSON.stringify(order?.order_details?.deals, null, 2));
       navigation
         .getParent()
         ?.setOptions({ tabBarStyle: { display: 'none' }, swipeEnabled: false });
@@ -465,804 +479,1263 @@ const OrderDetailsScreen = ({ navigation, route }) => {
   };
 
   const openInGoogleMaps = () => {
+    const addressParts = [
+      order?.Shipping_address_2,
+      order?.Shipping_city,
+      order?.Shipping_postal_code,
+    ]
+      .map(part => (part ? String(part).trim() : ''))
+      .filter(Boolean);
+    const fullAddress = addressParts.join(', ');
+    if (!fullAddress) {
+      return;
+    }
 
-    // const addresDetails = {
-    //   Shipping_city: '123',
-    //   Shipping_address_2: 'Street No 5, Islamabad, Pakistan'
-    // };
-
-    //     Shipping_city: '123',
-    // Shipping_address_2: 'Street No 5, Islamabad, Pakistan'
-
-    const { Shipping_address_2, Shipping_city, } = order
-    const fullAddress = `${Shipping_city} ${Shipping_address_2}`;
-
-    const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(fullAddress)}`;
-    Linking.openURL(url).catch(err => console.error('Error opening Google Maps:', err));
+    const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(fullAddress)}`;
+    setMapModal({
+      visible: true,
+      url,
+      address: fullAddress,
+    });
   };
 
 
+  const safeParseArray = val => {
+    if (!val) return [];
+    let current = val;
+    for (let i = 0; i < 2; i++) {
+      if (typeof current === 'string') {
+        const trimmed = current.trim();
+        if (!trimmed || trimmed === 'null' || trimmed === 'undefined') {
+          return [];
+        }
+        try {
+          current = JSON.parse(trimmed);
+        } catch (e) {
+          return [];
+        }
+      }
+    }
+    if (Array.isArray(current)) return current;
+    if (current && typeof current === 'object') {
+      const singleObjectKeys = [
+        'deal_details',
+        'deal_product',
+        'deal_products',
+        'deal_name',
+        'product_details',
+        'product_name',
+        'as_name',
+        'ts_name',
+        'dressing_name',
+        'id',
+      ];
+      if (singleObjectKeys.some(k => k in current)) {
+        return [current];
+      }
+      const vals = Object.values(current);
+      if (vals.length > 0 && typeof vals[0] === 'object') {
+        return vals;
+      }
+      return [current];
+    }
+    return [];
+  };
+
+  const statusColor =
+    order?.status === 'neworder'
+      ? '#64748B'
+      : order?.status === 'pending'
+      ? Colors.primaryOrg
+      : order?.status === 'shipped'
+      ? '#255E8C'
+      : Colors.lightprimary;
+
+  const customerName =
+    order?.userDetails?.name ||
+    order?.user_name ||
+    order?.Shipping_address ||
+    order?.customer_name ||
+    order?.name ||
+    'Guest';
+
+  const customerPhone =
+    order?.userDetails?.phone ||
+    order?.user_phone ||
+    order?.phone ||
+    order?.contact ||
+    order?.shipping_phone ||
+    '';
+
+  const isPickup = order?.order_type?.toLowerCase() === 'pickup';
+  const isPaid = order?.payment_status?.toLowerCase() === 'paid';
+  const products = safeParseArray(order?.order_details?.product);
+  const deals = safeParseArray(
+    order?.order_details?.deals || order?.order_details?.deal,
+  );
+
+  const renderExtras = (addonsRaw, typesRaw, dressingRaw, compact = false) => {
+    const addons = safeParseArray(addonsRaw);
+    const types = safeParseArray(typesRaw);
+    const dressings = safeParseArray(dressingRaw);
+
+    if (!addons.length && !types.length && !dressings.length) return null;
+
+    return (
+      <View style={[styles.extrasBox, compact && { marginLeft: 0 }]}>
+        {types.map((t, idx) => (
+          <View key={`type-${idx}`} style={styles.extraRow}>
+            <Text style={styles.extraTag}>Type</Text>
+            <Text style={styles.extraName} numberOfLines={2}>
+              {t?.ts_name || t?.type_name || t?.name || t?.title || ''}
+            </Text>
+            {Number(t?.price || 0) > 0 && (
+              <Text style={styles.extraPrice}>
+                +€{Number(t.price).toFixed(2)}
+              </Text>
+            )}
+          </View>
+        ))}
+
+        {dressings.map((d, idx) => (
+          <View key={`dress-${idx}`} style={styles.extraRow}>
+            <Text style={styles.extraTag}>Dressing</Text>
+            <Text style={styles.extraName} numberOfLines={2}>
+              {d?.dressing_name || d?.name || d?.title || ''}
+            </Text>
+            {Number(d?.price || 0) > 0 && (
+              <Text style={styles.extraPrice}>
+                +€{Number(d.price).toFixed(2)}
+              </Text>
+            )}
+          </View>
+        ))}
+
+        {addons.map((a, idx) => (
+          <View key={`addon-${idx}`} style={styles.extraRow}>
+            <Text style={styles.extraTag}>Addon</Text>
+            <Text style={styles.extraName} numberOfLines={2}>
+              {a?.quantity ? `x${a.quantity} ` : ''}
+              {a?.as_name || a?.addon_name || a?.name || a?.title || ''}
+            </Text>
+            {Number(a?.as_price || a?.price || 0) > 0 && (
+              <Text style={styles.extraPrice}>
+                +€{Number(a.as_price || a.price).toFixed(2)}
+              </Text>
+            )}
+          </View>
+        ))}
+      </View>
+    );
+  };
+
   return (
-    <>
-      <View
-        style={{
-          backgroundColor:
-            order.status == 'neworder'
-              ? Colors.textLighestGrey
-              : order.status == 'pending'
-                ? Colors.primaryOrg
-                : Colors.lightprimary,
-          paddingHorizontal: scale(15),
-          paddingVertical: scale(20),
-        }}>
-        <TouchableOpacity onPress={() => navigation.goBack()}>
+    <View style={styles.screenRoot}>
+      {/* ── Top Header ── */}
+      <View style={[styles.header, { backgroundColor: statusColor }]}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backBtn}>
           <Ionicons name="arrow-back-outline" size={24} color="white" />
         </TouchableOpacity>
+        <View style={styles.headerCenter}>
+          <Text style={styles.headerTitle}>Order #{order?.id}</Text>
+          {!!order?.created_at && (
+            <Text style={styles.headerSub}>{order.created_at}</Text>
+          )}
+        </View>
+        <View style={styles.statusPill}>
+          <Text style={styles.statusPillText}>
+            {(order?.status || '').toUpperCase()}
+          </Text>
+        </View>
       </View>
-      <View
-        style={[
-          styles.container,
-          {
-            backgroundColor:
-              order.status == 'neworder'
-                ? Colors.textLighestGrey
-                : order.status == 'pending'
-                  ? Colors.primaryOrg
-                  : Colors.lightprimary,
-          },
-        ]}>
-        <View style={styles.card}>
-          <ScrollView style={{ flex: 1, paddingHorizontal: moderateScale(15) }}>
-            {order?.order_details?.product?.length ? (
-              <>
-                <Text style={{ fontSize: scale(15), fontWeight: '700' }}>
-                  Order Details
-                </Text>
-                <FlatList
-                  scrollEnabled={false}
-                  showsVerticalScrollIndicator={false}
-                  data={order.order_details?.product}
-                  contentContainerStyle={{ paddingHorizontal: 1 }}
-                  renderItem={({ item }) => {
-                    const vvv = order.order_total_price - item.price;
-                    const discountAmount = (vvv * item.discount_percent) / 100;
-                    const newDiscountedPrice = item.price + discountAmount;
 
-                    // Parse extras
-                    const addons = JSON.parse(item.addons || '[]') || [];
-                    const types = JSON.parse(item.types || '[]') || [];
-                    const dressings = JSON.parse(item.dressing || '[]') || [];
-                    // Calculate totals
-                    const addonTotal = addons.reduce((sum, a) => sum + parseFloat(a.as_price || 0), 0);
-                    const typeTotal = types.reduce((sum, t) => sum + parseFloat(t.price || 0), 0);
-                    const dressingTotal = dressings.reduce((sum, d) => sum + parseFloat(d.price || 0), 0);
-                    // Final total including extras
-                    const basePrice = parseFloat(item.price || 0);
-                    const totalPrice = basePrice + addonTotal + typeTotal + dressingTotal;
+      <ScrollView
+        style={styles.scrollBody}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}>
+        {/* ── Badges Row: Order Type, Payment Type, Payment Status, Schedule ── */}
+        <View style={styles.badgeGrid}>
+          <View style={styles.infoBadge}>
+            <MaterialCommunityIcons
+              name={isPickup ? 'store-outline' : 'moped-outline'}
+              size={scale(16)}
+              color={Colors.primary}
+            />
+            <View style={{ marginLeft: scale(6), flex: 1 }}>
+              <Text style={styles.badgeLabel}>Order Type</Text>
+              <Text style={styles.badgeValue}>
+                {(order?.order_type || 'delivery').toUpperCase()}
+              </Text>
+            </View>
+          </View>
 
+          <View style={styles.infoBadge}>
+            <MaterialCommunityIcons
+              name={
+                order?.payment_type?.toLowerCase() === 'cash'
+                  ? 'cash'
+                  : 'credit-card-outline'
+              }
+              size={scale(16)}
+              color="#255E8C"
+            />
+            <View style={{ marginLeft: scale(6), flex: 1 }}>
+              <Text style={styles.badgeLabel}>Payment</Text>
+              <Text style={styles.badgeValue}>
+                {(order?.payment_type || 'cash').toUpperCase()}
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.paidBadge,
+                { backgroundColor: isPaid ? '#DCFCE7' : '#FEE2E2' },
+              ]}>
+              <Text
+                style={[
+                  styles.paidBadgeText,
+                  { color: isPaid ? '#15803D' : '#B91C1C' },
+                ]}>
+                {(order?.payment_status || 'unpaid').toUpperCase()}
+              </Text>
+            </View>
+          </View>
+        </View>
 
-                    // console.log('item  ===v ', newDiscountedPrice);
-                    return (
-                      <View
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          marginVertical: scale(5),
-                          borderRadius: scale(10),
-                          padding: scale(10),
-                          // marginHorizontal: scale(5),
-                          shadowOffset: {
-                            height: scale(1),
-                            width: scale(1),
-                          },
-                          backgroundColor: Colors.backgroundColor,
-                          shadowColor: Colors.iconBackground,
-                          shadowOpacity: 1,
-                          elevation: 2,
-                        }}>
-                        <View style={{ flexDirection: 'row' }}>
-                          <View
-                            style={{
-                              height: scale(50),
-                              width: scale(50),
-                              borderRadius: 10,
-                              overflow: 'hidden',
-                              // backgroundColor: 'red',
-                            }}>
-                            <Image
-                              style={{ height: '100%', width: '100%' }}
-                              source={{
-                                uri: `${imageUrl}${item?.product_details?.img}`,
-                              }}
-                            />
-                          </View>
-                          <View style={{ marginLeft: scale(5), width: '60%' }}>
-                            <Text
-                              numberOfLines={2}
-                              style={{
-                                fontSize: scale(10),
-                              }}>
-                              {item?.product_details?.name}
-                            </Text>
-
-                            {item.addons &&
-                              (JSON.parse(item.addons) || []).length > 0 && (
-                                <>
-                                  <Text
-                                    style={{
-                                      fontSize: scale(9),
-                                      fontWeight: 'bold',
-                                    }}>
-                                    AddOns
-                                  </Text>
-                                  <ScrollView
-                                    style={{
-                                      marginLeft: scale(5),
-                                      width: scale(80),
-                                    }}>
-                                    {(JSON.parse(item.addons) || []).map(item => (
-                                      <View
-                                        style={{
-                                          flexDirection: 'row',
-                                          alignItems: 'center',
-                                          justifyContent: 'space-between',
-                                        }}>
-                                        <Text
-                                          style={{
-                                            color: Colors.iconBackground,
-
-                                            fontSize: scale(8),
-                                          }}>
-                                          {item.as_name}
-                                        </Text>
-                                        <Text
-                                          style={{
-                                            color: Colors.iconBackground,
-                                            fontSize: scale(8),
-                                          }}>{`x${item.quantity}`}</Text>
-                                        <Text
-                                          style={{
-                                            color: Colors.iconBackground,
-                                            fontSize: scale(8),
-                                          }}>{`€${Number(item.as_price).toFixed(
-                                            2,
-                                          )}`}</Text>
-                                      </View>
-                                    ))}
-                                  </ScrollView>
-                                </>
-                              )}
-                          </View>
-                        </View>
-                        <View style={{ marginLeft: -8 }}>
-                          <Text
-                            style={{
-                              fontSize: scale(9),
-                              color: Colors.iconBackground,
-                            }}>{`Qty : ${item.qty}`}</Text>
-                          <Text
-                            style={{
-                              fontSize: scale(9),
-                              color: Colors.iconBackground,
-                            }}>{`Price :€${Number(totalPrice).toFixed(
-                              2,
-                            )}`}</Text>
-                        </View>
-                      </View>
-                    );
-                  }}
+        {(order?.ordersheduletype || order?.sheduletime || order?.platform) && (
+          <View style={styles.metaStrip}>
+            {!!order?.ordersheduletype && (
+              <View style={styles.metaItem}>
+                <Ionicons
+                  name="time-outline"
+                  size={scale(13)}
+                  color={Colors.primary}
                 />
-              </>
-            ) : null}
-
-            {order?.order_details?.deals?.length ? (
-              <>
-                <Text style={{ fontSize: scale(15), fontWeight: '700' }}>
-                  Deals Details
+                <Text style={styles.metaText}>
+                  {order.ordersheduletype === 'orderlater'
+                    ? `Scheduled: ${order?.sheduletime || ''}`
+                    : 'Order Now'}
                 </Text>
+              </View>
+            )}
+            {!!order?.platform && (
+              <View style={styles.metaItem}>
+                <Ionicons
+                  name="globe-outline"
+                  size={scale(13)}
+                  color={Colors.textBlue}
+                />
+                <Text style={styles.metaText}>
+                  {order.platform.toUpperCase()}
+                </Text>
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* ── Destination & Customer Card ── */}
+        <View style={styles.sectionCard}>
+          <View style={styles.sectionHeader}>
+            <Ionicons
+              name={isPickup ? 'person-outline' : 'location-outline'}
+              size={scale(16)}
+              color={Colors.primary}
+            />
+            <Text style={styles.sectionTitle}>
+              {isPickup ? 'Customer Details' : 'Delivery Destination'}
+            </Text>
+            {!isPickup && (
+              <TouchableOpacity
+                onPress={openInGoogleMaps}
+                style={styles.mapChip}>
+                <Ionicons name="navigate-outline" size={scale(12)} color="#fff" />
+                <Text style={styles.mapChipText}>Map</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
+          <View style={styles.detailRow}>
+            <Text style={styles.detailKey}>Customer</Text>
+            <Text style={styles.detailVal}>{customerName}</Text>
+          </View>
+
+          {!!customerPhone && (
+            <TouchableOpacity
+              onPress={() => Linking.openURL(`tel:${customerPhone}`)}
+              style={styles.detailRow}>
+              <Text style={styles.detailKey}>Phone</Text>
+              <Text style={[styles.detailVal, { color: Colors.textBlue }]}>
+                {customerPhone}
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          {!!order?.user_email && (
+            <View style={styles.detailRow}>
+              <Text style={styles.detailKey}>Email</Text>
+              <Text style={styles.detailVal}>{order.user_email}</Text>
+            </View>
+          )}
+
+          {!isPickup && (
+            <>
+              {!!order?.Shipping_address_2 && (
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailKey}>Street</Text>
+                  <Text style={styles.detailVal}>
+                    {order.Shipping_address_2}
+                  </Text>
+                </View>
+              )}
+              {!!order?.Shipping_city && (
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailKey}>House / City</Text>
+                  <Text style={styles.detailVal}>{order.Shipping_city}</Text>
+                </View>
+              )}
+              {!!order?.Shipping_postal_code && (
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailKey}>Postal / Area</Text>
+                  <Text style={styles.detailVal}>
+                    {order.Shipping_postal_code}
+                  </Text>
+                </View>
+              )}
+              {!!order?.Shipping_area && (
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailKey}>Door Bell</Text>
+                  <Text style={styles.detailVal}>{order.Shipping_area}</Text>
+                </View>
+              )}
+              {!!order?.Shipping_state && (
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailKey}>Address Info</Text>
+                  <Text style={styles.detailVal}>{order.Shipping_state}</Text>
+                </View>
+              )}
+            </>
+          )}
+
+          {!!order?.addtional_notes && (
+            <View style={styles.notesBox}>
+              <Text style={styles.notesLabel}>Order Note:</Text>
+              <Text style={styles.notesText}>{order.addtional_notes}</Text>
+            </View>
+          )}
+        </View>
+
+        {/* ── Products Section ── */}
+        {products.length > 0 && (
+          <View style={styles.sectionCard}>
+            <View style={styles.sectionHeader}>
+              <MaterialCommunityIcons
+                name="food-outline"
+                size={scale(16)}
+                color={Colors.primary}
+              />
+              <Text style={styles.sectionTitle}>
+                Items ({products.length})
+              </Text>
+            </View>
+
+            {products.map((item, idx) => {
+              const addons = safeParseArray(item.addons);
+              const types = safeParseArray(item.types);
+              const dressings = safeParseArray(item.dressing);
+
+              const addonTotal = addons.reduce(
+                (sum, a) =>
+                  sum +
+                  parseFloat(a.as_price || a.price || 0) *
+                    parseInt(a.quantity || 1, 10),
+                0,
+              );
+              const typeTotal = types.reduce(
+                (sum, t) => sum + parseFloat(t.price || 0),
+                0,
+              );
+              const dressingTotal = dressings.reduce(
+                (sum, d) => sum + parseFloat(d.price || 0),
+                0,
+              );
+              const unitPrice =
+                parseFloat(item.price || 0) +
+                addonTotal +
+                typeTotal +
+                dressingTotal;
+              const qty = parseInt(item.qty || 1, 10);
+              const itemImg = item?.product_details?.img;
+              const itemName =
+                item?.product_details?.name || item?.product_name || 'Item';
+
+              return (
                 <View
-                  style={{
-                    // flexDirection: 'row',
-                    // alignItems: 'center',
-                    // justifyContent: 'space-between',
-                    marginVertical: scale(5),
-                    borderRadius: scale(10),
-                    padding: scale(10),
-                    marginHorizontal: scale(5),
-                    shadowOffset: {
-                      height: scale(1),
-                      width: scale(1),
-                    },
-                    backgroundColor: Colors.backgroundColor,
-                    shadowColor: Colors.iconBackground,
-                    shadowOpacity: 1,
-                    elevation: 2,
-                  }}>
-                  <View style={{ flexDirection: 'row' }}>
-                    <View
-                      style={{
-                        height: scale(50),
-                        width: scale(50),
-                        borderRadius: 10,
-                        overflow: 'hidden',
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                      }}>
-                      <Image
-                        style={{ height: '100%', width: '100%' }}
-                        source={{
-                          uri: `${imageUrl}${order?.order_details?.deals[0]?.deal_details?.deal_image}`,
-                        }}
-                      />
+                  key={`prod-${item.id || idx}`}
+                  style={[
+                    styles.itemCard,
+                    idx === products.length - 1 && { borderBottomWidth: 0 },
+                  ]}>
+                  <View style={styles.itemTopRow}>
+                    <Image
+                      style={styles.itemImg}
+                      source={
+                        itemImg
+                          ? { uri: `${imageUrl}${itemImg}` }
+                          : DefaultImg
+                      }
+                    />
+                    <View style={styles.itemInfo}>
+                      <View style={styles.itemTitleRow}>
+                        <Text style={styles.itemQtyBadge}>x{qty}</Text>
+                        <Text style={styles.itemName} numberOfLines={2}>
+                          {itemName}
+                        </Text>
+                      </View>
+                      {!!item?.product_details?.department_name && (
+                        <Text style={styles.deptTag}>
+                          {item.product_details.department_name}
+                        </Text>
+                      )}
+                      {item?.is_free === 1 && (
+                        <Text style={styles.freeTag}>FREE ITEM</Text>
+                      )}
                     </View>
-                    <View style={{ marginLeft: scale(5), width: '60%' }}>
-                      <Text
-                        numberOfLines={2}
-                        style={{
-                          fontSize: scale(10),
-                        }}>
-                        {order.order_details?.deals[0]?.deal_details?.deal_name}
+                    <View style={styles.itemPriceCol}>
+                      <Text style={styles.itemPrice}>
+                        €{(unitPrice * qty).toFixed(2)}
                       </Text>
-                      <Text
-                        numberOfLines={2}
-                        style={{
-                          fontSize: scale(10),
-                        }}>
-                        {
-                          order.order_details?.deals[0]?.deal_details
-                            ?.deal_description
-                        }
-                      </Text>
-                    </View>
-                    <View style={{ marginLeft: -8 }}>
-                      {/* <Text
-                            style={{
-                              fontSize: scale(9),
-                              color: Colors.iconBackground,
-                            }}>{`Qty : ${order.order_details?.deals[0]?.deal_details?.deal_price}`}</Text> */}
-                      <Text
-                        style={{
-                          fontSize: scale(9),
-                          color: Colors.iconBackground,
-                        }}>{`Price :€${order.order_details?.deals[0]?.deal_details?.deal_price}`}</Text>
+                      {qty > 1 && (
+                        <Text style={styles.itemUnitPrice}>
+                          €{unitPrice.toFixed(2)} ea
+                        </Text>
+                      )}
                     </View>
                   </View>
 
-                  <FlatList
-                    scrollEnabled={false}
-                    data={order.order_details?.deals[0]?.deal_product}
-                    renderItem={({ item }) => {
-                      return (
-                        <>
+                  {renderExtras(
+                    item.addons ?? item.addon,
+                    item.types ?? item.type,
+                    item.dressing ?? item.dressings,
+                  )}
+
+                  {!!item?.additional_notes && (
+                    <Text style={styles.itemNote}>
+                      Note: {item.additional_notes}
+                    </Text>
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        )}
+
+        {/* ── Deals Section (renders ALL deals, not just deals[0]) ── */}
+        {deals.length > 0 && (
+          <View style={styles.sectionCard}>
+            <View style={styles.sectionHeader}>
+              <MaterialCommunityIcons
+                name="tag-multiple-outline"
+                size={scale(16)}
+                color="#C92A2A"
+              />
+              <Text style={styles.sectionTitle}>Deals ({deals.length})</Text>
+            </View>
+
+            {deals.map((deal, dealIdx) => {
+              const dealInfo = deal?.deal_details || deal || {};
+              const rawDealProducts =
+                deal?.deal_product?.details ||
+                deal?.deal_product ||
+                deal?.deal_products?.details ||
+                deal?.deal_products ||
+                deal?.products ||
+                deal?.items;
+              const dealProducts = safeParseArray(rawDealProducts);
+              const dealQty = parseInt(
+                deal?.no_of_deal || dealInfo?.no_of_deal || 1,
+                10,
+              );
+              const dealPrice = parseFloat(dealInfo?.deal_price || 0);
+
+              return (
+                <View key={`deal-${dealIdx}`} style={styles.dealBox}>
+                  <View style={styles.dealHeaderRow}>
+                    <Image
+                      style={styles.dealImg}
+                      source={
+                        dealInfo?.deal_image
+                          ? { uri: `${imageUrl}${dealInfo.deal_image}` }
+                          : DefaultImg
+                      }
+                    />
+                    <View style={{ flex: 1, marginLeft: scale(10) }}>
+                      <View style={styles.itemTitleRow}>
+                        <Text style={styles.dealQtyBadge}>x{dealQty}</Text>
+                        <Text style={styles.dealName} numberOfLines={2}>
+                          {dealInfo?.deal_name || dealInfo?.name || 'Deal'}
+                        </Text>
+                      </View>
+                      {!!dealInfo?.deal_description && (
+                        <Text style={styles.dealDesc} numberOfLines={2}>
+                          {dealInfo.deal_description}
+                        </Text>
+                      )}
+                    </View>
+                    <Text style={styles.dealPrice}>
+                      €{(dealPrice * dealQty).toFixed(2)}
+                    </Text>
+                  </View>
+
+                  {dealProducts.length > 0 && (
+                    <View style={styles.dealItemsWrap}>
+                      <Text style={styles.dealSubHeading}>
+                        Included Items ({dealProducts.length}):
+                      </Text>
+                      {dealProducts.map((dp, dpIdx) => {
+                        const dpName =
+                          dp?.product_details?.name ||
+                          dp?.products_items?.name ||
+                          dp?.product_name ||
+                          dp?.name ||
+                          'Deal Item';
+                        const dpImg =
+                          dp?.product_details?.img ||
+                          dp?.products_items?.img ||
+                          dp?.img;
+                        const dpQty = dp?.qty || 1;
+                        const dpSlotTitle = dp?.deal_item_details?.di_title;
+                        return (
                           <View
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              marginVertical: scale(5),
-                              borderRadius: scale(10),
-                              padding: scale(10),
-                              marginHorizontal: scale(5),
-                              shadowOffset: {
-                                height: scale(1),
-                                width: scale(1),
-                              },
-                              backgroundColor: Colors.backgroundColor,
-                              shadowColor: Colors.iconBackground,
-                              shadowOpacity: 1,
-                            }}>
-                            <View style={{ flexDirection: 'row' }}>
-                              <View
-                                style={{
-                                  height: scale(30),
-                                  width: scale(30),
-                                  borderRadius: 10,
-                                  overflow: 'hidden',
-                                  // backgroundColor: 'red',
-                                }}>
-                                <Image
-                                  style={{ height: '100%', width: '100%' }}
-                                  source={{
-                                    uri: `${imageUrl}${item?.product_details?.img}`,
-                                  }}
-                                />
-                              </View>
-                              <View style={{ marginLeft: scale(5), width: '60%' }}>
-                                <Text
-                                  numberOfLines={2}
-                                  style={{
-                                    fontSize: scale(10),
-                                  }}>
-                                  {item?.product_details?.name}
-                                </Text>
-
-                                {item.addons &&
-                                  item.addons.length > 0 && (
-                                    <>
-                                      <Text
-                                        style={{
-                                          fontSize: scale(9),
-                                          fontWeight: 'bold',
-                                        }}>
-                                        AddOns
-                                      </Text>
-                                      <ScrollView
-                                        style={{
-                                          marginLeft: scale(5),
-                                          // height: scale(10),
-                                          width: scale(80),
-                                        }}>
-                                        {item.addons.map(item => (
-                                          <View
-                                            style={{
-                                              flexDirection: 'row',
-                                              alignItems: 'center',
-                                              justifyContent: 'space-between',
-                                            }}>
-                                            <Text
-                                              style={{
-                                                color: Colors.iconBackground,
-
-                                                fontSize: scale(8),
-                                              }}>
-                                              {item.as_name}
-                                            </Text>
-                                            <Text
-                                              style={{
-                                                color: Colors.iconBackground,
-                                                fontSize: scale(8),
-                                              }}>{`x${item.quantity}`}</Text>
-                                            <Text
-                                              style={{
-                                                color: Colors.iconBackground,
-                                                fontSize: scale(8),
-                                              }}>{`€${Number(
-                                                item.as_price,
-                                              ).toFixed(2)}`}</Text>
-                                          </View>
-                                        ))}
-                                      </ScrollView>
-                                    </>
-                                  )}
-                              </View>
-                            </View>
-                            <View>
+                            key={`dp-${dealIdx}-${dpIdx}`}
+                            style={styles.dealItemCard}>
+                            {!!dpSlotTitle && (
+                              <Text style={styles.dealSlotTitle}>
+                                {dpSlotTitle}
+                              </Text>
+                            )}
+                            <View style={styles.dealItemRow}>
+                              <Image
+                                style={styles.dealItemImg}
+                                source={
+                                  dpImg
+                                    ? { uri: `${imageUrl}${dpImg}` }
+                                    : DefaultImg
+                                }
+                              />
                               <Text
-                                style={{
-                                  fontSize: scale(9),
-                                  color: Colors.iconBackground,
-                                }}>{`Qty : ${item.qty || 1}`}</Text>
-                              {/* <Text
-                              style={{
-                                fontSize: scale(9),
-                                color: Colors.iconBackground,
-                              }}>{`Price :€${Number(item.price).toFixed(
-                              2,
-                            )}`}</Text> */}
+                                style={styles.dealItemName}
+                                numberOfLines={2}>
+                                x{dpQty} {dpName}
+                              </Text>
                             </View>
+                            {renderExtras(
+                              dp.addons ?? dp.addon,
+                              dp.types ?? dp.type,
+                              dp.dressing ?? dp.dressings,
+                              true,
+                            )}
+                            {!!dp?.additional_notes && (
+                              <Text style={[styles.itemNote, { marginLeft: 0 }]}>
+                                Note: {dp.additional_notes}
+                              </Text>
+                            )}
                           </View>
-                        </>
-                      );
-                    }}
-                  />
+                        );
+                      })}
+                    </View>
+                  )}
                 </View>
-              </>
-            ) : null}
+              );
+            })}
+          </View>
+        )}
 
-            <View style={{ marginBottom: scale(30) }}>
-              {/* <View style={styles.data_info}>
-                <Text>Discount :</Text>
-              <Text style={{color: Colors.black, fontFamily: PoppinsFont.Poppins600}}>
-                €{order?.total_discount.toFixed(2)}
+        {/* ── Payment Summary Card ── */}
+        <View style={styles.sectionCard}>
+          <View style={styles.sectionHeader}>
+            <MaterialCommunityIcons
+              name="receipt"
+              size={scale(16)}
+              color={Colors.primary}
+            />
+            <Text style={styles.sectionTitle}>Payment Summary</Text>
+          </View>
+
+          {Number(order?.Shipping_Cost || 0) > 0 && (
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryKey}>Delivery Fee</Text>
+              <Text style={styles.summaryVal}>
+                €{Number(order.Shipping_Cost).toFixed(2)}
               </Text>
-              </View>
-              <View style={styles.data_info}>
-                <Text>MwSt(7%) :</Text>
-              <Text style={{color: Colors.black, fontFamily: PoppinsFont.Poppins600}}>
-                €{order?.total_netto_tax.toFixed(2)}
-              </Text>
-              </View>
-              <View style={styles.data_info}>
-                <Text>Total Amount :</Text>
-              <Text style={{color: Colors.black, fontFamily: PoppinsFont.Poppins600}}>
-                €{order.order_total_price}
-              </Text>
-              </View>
-              <View style={styles.data_info}>
-                <Text> Status :</Text>
-              <Text
-                  style={{
-                    fontSize: scale(10),
-                    color:
-                      order.status == 'neworder'
-                        ? Colors.textBlue
-                        : order.status == 'delivered'
-                        ? Colors.lightprimary
-                        : Colors.primary,
-                  }}>
-                  {' '}
-                  {order.status.toUpperCase()}
-                </Text>
-              </View> */}
-              <Text style={{ alignSelf: 'center' }}>
-                {`MwSt(7%) :€${order?.total_netto_tax.toFixed(2)}`}
-              </Text>
-              <Text style={{ alignSelf: 'center' }}>
-                {`Total Amount :€${order.order_total_price}`}{' '}
-              </Text>
-
-              <Text style={{ alignSelf: 'center' }}>
-                Status :
-                <Text
-                  style={{
-                    fontSize: scale(10),
-                    color:
-                      order.status == 'neworder'
-                        ? Colors.textBlue
-                        : order.status == 'delivered'
-                          ? Colors.lightprimary
-                          : Colors.primary,
-                  }}>
-                  {' '}
-                  {order.status.toUpperCase()}
-                </Text>
-              </Text>
-              <View
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}>
-                <Ionicons
-                  name="location-outline"
-                  size={scale(15)}
-                  color="black"
-                />
-                <Text>{order.Shipping_postal_code}</Text>
-              </View>
-
-              {order?.order_type != 'pickup' && <View style={styles.addressCon}>
-
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Text style={styles.titlee}>Street:  </Text>
-                  <Text style={styles.anss}>{order?.Shipping_address_2}</Text>
-                </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Text style={styles.titlee}>House no:  </Text>
-                  <Text style={styles.anss}>{order?.Shipping_city}</Text>
-                </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Text style={styles.titlee}>Door Bell Name:  </Text>
-                  <Text style={styles.anss}>{order?.Shipping_area}</Text>
-                </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Text style={styles.titlee}>Additional info:  </Text>
-                  <Text style={styles.anss}>{order?.Shipping_state}</Text>
-                </View>
-
-              </View>}
-
-
-
-            </View>
-          </ScrollView>
-
-          {accountType == 'kitchen' && order.status == 'pending' ? (
-            <View
-              style={{
-                height: '9%',
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                marginTop: scale(20),
-                marginBottom: 10,
-                paddingHorizontal: 4
-              }}
-            >
-              <TouchableOpacity
-                disabled={loading2}
-                onPress={() => handleKitchenConfirm('delivered')}
-                style={[
-                  {
-                    justifyContent: 'center',
-                    borderRadius: 10,
-                    // borderBottomLeftRadius: scale(10),
-                    backgroundColor: '#22C55E',
-                    alignSelf: 'center',
-                    width: '49%',
-                    // marginTop: scale(20),
-                    // marginBottom: 10,
-                    alignItems: 'center',
-                    height: '95%',
-                    borderBottomLeftRadius: scale(10),
-                    borderBottomRightRadius: scale(10),
-                  },
-                ]}>
-                {!loading2 ? (
-                  <Text style={{ color: Colors.textColor }}>Confirm</Text>
-                ) : (
-                  <ActivityIndicator
-                    size={'small'}
-                    color={Colors.white}
-                  />
-                )}
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                disabled={loading2}
-                onPress={() => printReceipt('delivered')}
-                style={[
-                  {
-                    justifyContent: 'center',
-                    borderRadius: 10,
-                    // borderBottomLeftRadius: scale(10),
-                    backgroundColor: '#22C55E',
-                    alignSelf: 'center',
-                    width: '49%',
-                    // marginTop: scale(20),
-                    // marginBottom: 10,
-                    marginLeft: '1%',
-                    alignItems: 'center',
-                    height: '95%',
-                    borderBottomLeftRadius: scale(10),
-                    borderBottomRightRadius: scale(10),
-                  },
-                ]}>
-                {!loading2 ? (
-                  <Text style={{ color: Colors.textColor }}>Reprint</Text>
-                ) : (
-                  <ActivityIndicator
-                    size={'small'}
-                    color={Colors.white}
-                  />
-                )}
-              </TouchableOpacity>
-            </View>
-          ) : null}
-          {accountType == 'kitchen' && order.status == 'neworder' && (
-            <View
-              style={{
-                flex: 0.3,
-                backgroundColor: Colors.backgroundColor,
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: scale(10),
-              }}>
-              <View style={{ marginVertical: scale(20) }}>
-                <Text style={{ color: Colors.grey }}>Time To Deliver / Prepare (Minutes)</Text>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                <TouchableOpacity style={{
-                  borderWidth: scale(1),
-                  height: scale(40),
-                  width: scale(40),
-                  borderRadius: 10,
-                  borderColor: '#D1D5DB',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }} onPress={decrement}>
-                  <Text style={{ fontSize: scale(25) }}>-</Text>
-                </TouchableOpacity>
-                <View
-                  style={{
-                    borderWidth: scale(1),
-                    height: scale(40),
-                    width: scale(60),
-                    borderRadius: 10,
-                    borderColor: '#D1D5DB',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}>
-                  <Text>{time}</Text>
-                </View>
-                <TouchableOpacity style={{
-                  borderWidth: scale(1),
-                  height: scale(40),
-                  width: scale(40),
-                  borderRadius: 10,
-                  borderColor: '#D1D5DB',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }} onPress={incrtement}>
-                  <Text style={{ fontSize: scale(20) }}>+</Text>
-                </TouchableOpacity>
-              </View>
             </View>
           )}
-          {accountType == 'kitchen' && order.status == 'neworder' ? (
-            <View
-              style={{
-                // flexDirection: 'row',
-                width: '100%',
-                marginTop: scale(20),
-                marginBottom: 10,
-                alignItems: 'center',
-                height: '10%',
-                borderBottomLeftRadius: scale(10),
-                borderBottomRightRadius: scale(10),
-              }}>
-              <View style={{ flexDirection: 'row', height: '100%', gap: 10 }}>
-                <TouchableOpacity
-                  onPress={!loading ? () => onConfirm('neworder') : () => null}
-                  style={[
-                    {
-                      height: '100%',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      borderRadius: 10,
-                      // borderBottomLeftRadius: scale(10),
-                      width: '45%',
-                      backgroundColor: '#22C55E',
-                    },
-                  ]}>
-                  {!loading ? (
-                    <Text style={{ color: Colors.textColor }}>Confirm</Text>
-                  ) : (
-                    <ActivityIndicator
-                      size={'large'}
-                      color={Colors.textLighestGrey}
-                    />
-                  )}
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={!loading2 ? () => onConfirm('canceled') : () => null}
-                  style={[
-                    // styles.bottomButtons,
-                    {
-                      height: '100%',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      borderRadius: 10,
-                      // borderBottomRightRadius: scale(10),
-                      width: '45%',
-                      backgroundColor: '#EF4444',
-                    },
-                  ]}>
-                  {!loading2 ? (
-                    <Text style={{ color: Colors.textColor }}>Cancel</Text>
-                  ) : (
-                    <ActivityIndicator
-                      size={'large'}
-                      color={Colors.textLighestGrey}
-                    />
-                  )}
-                </TouchableOpacity>
-              </View>
+
+          {Number(order?.total_discount || 0) > 0 && (
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryKey}>Discount</Text>
+              <Text style={[styles.summaryVal, { color: '#15803D' }]}>
+                -€{Number(order.total_discount).toFixed(2)}
+              </Text>
             </View>
-          ) :
-            null
-          }
-          {order?.status == 'shipped' &&
-            <View
-              style={{
-                height: '7%',
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginTop: scale(20),
-                marginBottom: 10,
-                paddingHorizontal: 4
-              }}
-            >
+          )}
 
-              <TouchableOpacity
-                onPress={openInGoogleMaps}
-                style={[
-                  {
-                    justifyContent: 'center',
-                    borderRadius: 10,
-                    // borderBottomLeftRadius: scale(10),
-                    backgroundColor: Colors.primary,
-                    alignSelf: 'center',
-                    width: '47%',
-                    // marginTop: scale(20),
-                    // marginBottom: 10,
-                    alignItems: 'center',
-                    height: '95%',
-                    borderBottomLeftRadius: scale(10),
-                    borderBottomRightRadius: scale(10),
-                  },
-                ]}>
-                <Text style={{ color: Colors.textColor }}>GoTo Map</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                disabled={loading2}
-                onPress={() => handleRiderConfirm('delivered')}
-                style={[
-                  {
-                    justifyContent: 'center',
-                    borderRadius: 10,
-                    // borderBottomLeftRadius: scale(10),
-                    backgroundColor: '#22C55E',
-                    alignSelf: 'center',
-                    width: '47%',
-                    // marginTop: scale(20),
-                    // marginBottom: 10,
-                    alignItems: 'center',
-                    height: '95%',
-                    borderBottomLeftRadius: scale(10),
-                    borderBottomRightRadius: scale(10),
-                  },
-                ]}>
-                {!loading2 ? (
-                  <Text style={{ color: Colors.textColor }}>Confirm</Text>
-                ) : (
-                  <ActivityIndicator
-                    size={'small'}
-                    color={Colors.white}
-                  />
-                )}
-              </TouchableOpacity>
-
+          {Number(order?.paymentmethod_charges || 0) > 0 && (
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryKey}>Payment Charges</Text>
+              <Text style={styles.summaryVal}>
+                €{Number(order.paymentmethod_charges).toFixed(2)}
+              </Text>
             </View>
-          }
+          )}
+
+          <View style={styles.summaryRow}>
+            <Text style={styles.summaryKey}>MwSt (7%)</Text>
+            <Text style={styles.summaryVal}>
+              €{Number(order?.total_netto_tax || 0).toFixed(2)}
+            </Text>
+          </View>
+
+          {Number(order?.total_metto_tax || 0) > 0 && (
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryKey}>MwSt (19%)</Text>
+              <Text style={styles.summaryVal}>
+                €{Number(order.total_metto_tax).toFixed(2)}
+              </Text>
+            </View>
+          )}
+
+          <View style={styles.totalDivider} />
+          <View style={styles.summaryRow}>
+            <Text style={styles.totalLabel}>Total Amount</Text>
+            <Text style={styles.totalAmount}>
+              €{Number(order?.order_total_price || 0).toFixed(2)}
+            </Text>
+          </View>
         </View>
-      </View>
+      </ScrollView>
+
+      {/* ── Kitchen Pending Actions ── */}
+      {accountType == 'kitchen' && order.status == 'pending' && (
+        <View style={styles.bottomActionBar}>
+          <TouchableOpacity
+            disabled={loading2}
+            onPress={() => handleKitchenConfirm('delivered')}
+            style={[styles.actionBtn, { backgroundColor: '#22C55E' }]}>
+            {!loading2 ? (
+              <Text style={styles.actionBtnText}>Confirm</Text>
+            ) : (
+              <ActivityIndicator size={'small'} color={Colors.white} />
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            disabled={loading2}
+            onPress={() => printReceipt('delivered')}
+            style={[styles.actionBtn, { backgroundColor: Colors.primary }]}>
+            {!loading2 ? (
+              <Text style={styles.actionBtnText}>Reprint</Text>
+            ) : (
+              <ActivityIndicator size={'small'} color={Colors.white} />
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            disabled={loading2}
+            onPress={() => setStatusModalVisible(true)}
+            style={[styles.actionBtn, { backgroundColor: '#F59E0B' }]}>
+            <Text style={styles.actionBtnText}>Status</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* ── Kitchen New Order Actions & Prep Time ── */}
+      {accountType == 'kitchen' && order.status == 'neworder' && (
+        <View style={styles.newOrderFooter}>
+          <Text style={styles.prepLabel}>
+            Time To Deliver / Prepare (Minutes)
+          </Text>
+          <View style={styles.prepStepper}>
+            <TouchableOpacity style={styles.stepBtn} onPress={decrement}>
+              <Text style={styles.stepBtnText}>-</Text>
+            </TouchableOpacity>
+            <View style={styles.stepValueBox}>
+              <Text style={styles.stepValueText}>{time}</Text>
+            </View>
+            <TouchableOpacity style={styles.stepBtn} onPress={incrtement}>
+              <Text style={styles.stepBtnText}>+</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.bottomActionBarInline}>
+            <TouchableOpacity
+              onPress={!loading ? () => onConfirm('neworder') : () => null}
+              style={[styles.actionBtn, { backgroundColor: '#22C55E' }]}>
+              {!loading ? (
+                <Text style={styles.actionBtnText}>Confirm</Text>
+              ) : (
+                <ActivityIndicator size={'small'} color={Colors.white} />
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={!loading2 ? () => onConfirm('canceled') : () => null}
+              style={[styles.actionBtn, { backgroundColor: '#EF4444' }]}>
+              {!loading2 ? (
+                <Text style={styles.actionBtnText}>Cancel</Text>
+              ) : (
+                <ActivityIndicator size={'small'} color={Colors.white} />
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
+      {/* ── Rider Shipped Actions ── */}
+      {order?.status == 'shipped' && (
+        <View style={styles.bottomActionBar}>
+          <TouchableOpacity
+            onPress={openInGoogleMaps}
+            style={[styles.actionBtn, { backgroundColor: Colors.primary }]}>
+            <Text style={styles.actionBtnText}>GoTo Map</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            disabled={loading2}
+            onPress={() => handleRiderConfirm('delivered')}
+            style={[styles.actionBtn, { backgroundColor: '#22C55E' }]}>
+            {!loading2 ? (
+              <Text style={styles.actionBtnText}>Confirm</Text>
+            ) : (
+              <ActivityIndicator size={'small'} color={Colors.white} />
+            )}
+          </TouchableOpacity>
+        </View>
+      )}
+
       <BluetoothModal
         setSelectedMac={setSelectedMac}
         modalVisible={modalVisible}
         setModalVisible={setModalVisible}
       />
-    </>
+
+      <MapWebViewModal
+        visible={mapModal.visible}
+        url={mapModal.url}
+        address={mapModal.address}
+        onClose={() => setMapModal({ visible: false, url: '', address: '' })}
+      />
+
+      <OrderStatusModal
+        visible={statusModalVisible}
+        order={order}
+        loading={statusUpdating}
+        onClose={() => setStatusModalVisible(false)}
+        onSelectStatus={status => {
+          if (!order?.id) {
+            return;
+          }
+          dispatch(
+            changeOrderStatus(status, order.id, setStatusUpdating, () => {
+              setStatusModalVisible(false);
+              navigation.goBack();
+            }),
+          );
+        }}
+      />
+    </View>
   );
 };
+
 const styles = StyleSheet.create({
-  container: {
-    paddingVertical: verticalScale(0),
+  screenRoot: {
+    flex: 1,
+    backgroundColor: '#F4F6FB',
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: scale(14),
+    paddingTop: Platform.OS === 'ios' ? verticalScale(44) : verticalScale(16),
+    paddingBottom: verticalScale(14),
+  },
+  backBtn: {
+    padding: scale(4),
+  },
+  headerCenter: {
+    flex: 1,
+    marginLeft: scale(10),
+  },
+  headerTitle: {
+    fontFamily: PoppinsFont.Poppins700,
+    fontSize: scale(16),
+    color: Colors.white,
+  },
+  headerSub: {
+    fontFamily: PoppinsFont.Poppins400,
+    fontSize: scale(10),
+    color: 'rgba(255,255,255,0.85)',
+  },
+  statusPill: {
+    backgroundColor: 'rgba(255,255,255,0.22)',
     paddingHorizontal: scale(10),
+    paddingVertical: verticalScale(4),
+    borderRadius: scale(20),
+  },
+  statusPillText: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(10),
+    color: Colors.white,
+  },
+  scrollBody: {
     flex: 1,
   },
-  titleText: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginVertical: moderateScale(20),
+  scrollContent: {
+    padding: scale(12),
+    paddingBottom: verticalScale(24),
   },
-  inputStyles: { marginVertical: scale(20) },
-  card: {
-    flex: 0.9,
-    marginHorizontal: scale(20),
-    backgroundColor: Colors.backgroundColor,
-    paddingTop: moderateScale(20),
-    borderRadius: scale(10),
-    shadowOffset: {
-      height: scale(10),
-      width: scale(5),
-    },
-    shadowColor: Colors.iconBackground,
-    shadowOpacity: 1,
-  },
-  title: {
-    color: Colors.iconBackground,
-  },
-  bottomButtons: {
-    height: '101%',
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: '100%',
-    borderBottomLeftRadius: scale(10),
-    borderBottomRightRadius: scale(10),
-  },
-  data_info: {
+
+  // ── Badges ──
+  badgeGrid: {
     flexDirection: 'row',
-    justifyContent: 'space-between'
+    gap: scale(8),
+    marginBottom: verticalScale(10),
   },
-  titlee: {
-    fontFamily: PoppinsFont.Poppins500,
-    color: 'black',
-    fontSize: 12,
+  infoBadge: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Colors.white,
+    borderRadius: scale(10),
+    paddingHorizontal: scale(10),
+    paddingVertical: verticalScale(9),
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
   },
-  anss: {
+  badgeLabel: {
     fontFamily: PoppinsFont.Poppins400,
-    color: Colors.grey,
-    fontSize: 12,
+    fontSize: scale(9),
+    color: '#888',
   },
-  addressCon: {
+  badgeValue: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(11),
+    color: '#1A1A2E',
+  },
+  paidBadge: {
+    paddingHorizontal: scale(6),
+    paddingVertical: verticalScale(2),
+    borderRadius: scale(6),
+  },
+  paidBadgeText: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(8),
+  },
+  metaStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: scale(10),
+    backgroundColor: Colors.white,
+    borderRadius: scale(10),
+    paddingHorizontal: scale(12),
+    paddingVertical: verticalScale(8),
+    marginBottom: verticalScale(10),
+    elevation: 1,
+  },
+  metaItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: scale(4),
+  },
+  metaText: {
+    fontFamily: PoppinsFont.Poppins500,
+    fontSize: scale(10),
+    color: '#333',
+  },
+
+  // ── Section Card ──
+  sectionCard: {
+    backgroundColor: Colors.white,
+    borderRadius: scale(12),
+    padding: scale(12),
+    marginBottom: verticalScale(10),
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: verticalScale(8),
+    borderBottomWidth: 1,
+    borderBottomColor: '#F0F0F5',
+    paddingBottom: verticalScale(6),
+  },
+  sectionTitle: {
+    flex: 1,
+    marginLeft: scale(6),
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(13),
+    color: '#1A1A2E',
+  },
+  mapChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Colors.primary,
+    paddingHorizontal: scale(8),
+    paddingVertical: verticalScale(3),
+    borderRadius: scale(14),
+    gap: scale(3),
+  },
+  mapChipText: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(9),
+    color: Colors.white,
+  },
+
+  // ── Customer & Address ──
+  detailRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: verticalScale(3),
+  },
+  detailKey: {
+    fontFamily: PoppinsFont.Poppins500,
+    fontSize: scale(11),
+    color: '#777',
+    width: '34%',
+  },
+  detailVal: {
+    fontFamily: PoppinsFont.Poppins500,
+    fontSize: scale(11),
+    color: '#1A1A2E',
+    flex: 1,
+    textAlign: 'right',
+  },
+  notesBox: {
+    marginTop: verticalScale(6),
+    backgroundColor: '#FFFBEB',
+    borderRadius: scale(8),
+    padding: scale(8),
+    borderLeftWidth: 3,
+    borderLeftColor: Colors.primary,
+  },
+  notesLabel: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(10),
+    color: '#92400E',
+  },
+  notesText: {
+    fontFamily: PoppinsFont.Poppins400,
+    fontSize: scale(10),
+    color: '#78350F',
+    marginTop: 2,
+  },
+
+  // ── Items ──
+  itemCard: {
+    paddingVertical: verticalScale(8),
+    borderBottomWidth: 1,
+    borderBottomColor: '#F0F0F5',
+  },
+  itemTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  itemImg: {
+    height: scale(46),
+    width: scale(46),
+    borderRadius: scale(8),
+    backgroundColor: '#F0F0F5',
+  },
+  itemInfo: {
+    flex: 1,
+    marginHorizontal: scale(10),
+  },
+  itemTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: scale(5),
+  },
+  itemQtyBadge: {
+    fontFamily: PoppinsFont.Poppins700,
+    fontSize: scale(11),
+    color: Colors.primary,
+  },
+  itemName: {
+    flex: 1,
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(11),
+    color: '#1A1A2E',
+  },
+  deptTag: {
+    fontFamily: PoppinsFont.Poppins400,
+    fontSize: scale(9),
+    color: '#64748B',
+    marginTop: 2,
+  },
+  freeTag: {
+    alignSelf: 'flex-start',
+    marginTop: 2,
+    backgroundColor: '#DCFCE7',
+    color: '#15803D',
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(8),
+    paddingHorizontal: scale(5),
+    paddingVertical: 1,
+    borderRadius: scale(4),
+  },
+  itemPriceCol: {
+    alignItems: 'flex-end',
+  },
+  itemPrice: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(12),
+    color: '#1A1A2E',
+  },
+  itemUnitPrice: {
+    fontFamily: PoppinsFont.Poppins400,
+    fontSize: scale(9),
+    color: '#888',
+  },
+
+  // ── Extras ──
+  extrasBox: {
+    marginTop: verticalScale(6),
+    marginLeft: scale(56),
+    backgroundColor: '#F8FAFC',
+    borderRadius: scale(6),
+    padding: scale(6),
+    gap: verticalScale(2),
+  },
+  extraRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: scale(6),
+  },
+  extraTag: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(8),
+    color: Colors.primary,
+    backgroundColor: '#FFF4E0',
+    paddingHorizontal: scale(4),
+    paddingVertical: 1,
+    borderRadius: scale(4),
+  },
+  extraName: {
+    flex: 1,
+    fontFamily: PoppinsFont.Poppins400,
+    fontSize: scale(9),
+    color: '#334155',
+  },
+  extraPrice: {
+    fontFamily: PoppinsFont.Poppins500,
+    fontSize: scale(9),
+    color: '#334155',
+  },
+  itemNote: {
+    marginTop: verticalScale(4),
+    marginLeft: scale(56),
+    fontFamily: PoppinsFont.Poppins400,
+    fontSize: scale(9),
+    color: '#92400E',
+    fontStyle: 'italic',
+  },
+
+  // ── Deals ──
+  dealBox: {
+    backgroundColor: '#FFF9F5',
+    borderRadius: scale(10),
+    padding: scale(10),
+    marginBottom: verticalScale(8),
+    borderWidth: 1,
+    borderColor: '#FFE4CC',
+  },
+  dealHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  dealImg: {
+    height: scale(46),
+    width: scale(46),
+    borderRadius: scale(8),
+    backgroundColor: '#F0F0F5',
+  },
+  dealQtyBadge: {
+    fontFamily: PoppinsFont.Poppins700,
+    fontSize: scale(11),
+    color: '#C92A2A',
+  },
+  dealName: {
+    flex: 1,
+    fontFamily: PoppinsFont.Poppins700,
+    fontSize: scale(12),
+    color: '#1A1A2E',
+  },
+  dealDesc: {
+    fontFamily: PoppinsFont.Poppins400,
+    fontSize: scale(9),
+    color: '#666',
+    marginTop: 2,
+  },
+  dealPrice: {
+    fontFamily: PoppinsFont.Poppins700,
+    fontSize: scale(12),
+    color: '#C92A2A',
+    marginLeft: scale(6),
+  },
+  dealItemsWrap: {
+    marginTop: verticalScale(8),
+    paddingTop: verticalScale(6),
+    borderTopWidth: 1,
+    borderTopColor: '#FFE4CC',
+  },
+  dealSubHeading: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(10),
+    color: '#555',
+    marginBottom: verticalScale(4),
+  },
+  dealItemCard: {
+    backgroundColor: Colors.white,
+    borderRadius: scale(8),
+    padding: scale(7),
+    marginBottom: verticalScale(5),
+  },
+  dealSlotTitle: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(9),
+    color: Colors.primary,
+    marginBottom: verticalScale(3),
+  },
+  dealItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  dealItemImg: {
+    height: scale(30),
+    width: scale(30),
+    borderRadius: scale(6),
+    marginRight: scale(8),
+    backgroundColor: '#F0F0F5',
+  },
+  dealItemName: {
+    flex: 1,
+    fontFamily: PoppinsFont.Poppins500,
+    fontSize: scale(10),
+    color: '#1A1A2E',
+  },
+
+  // ── Summary ──
+  summaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: verticalScale(3),
+  },
+  summaryKey: {
+    fontFamily: PoppinsFont.Poppins400,
+    fontSize: scale(11),
+    color: '#666',
+  },
+  summaryVal: {
+    fontFamily: PoppinsFont.Poppins500,
+    fontSize: scale(11),
+    color: '#1A1A2E',
+  },
+  totalDivider: {
+    height: 1,
+    backgroundColor: '#E5E7EB',
+    marginVertical: verticalScale(6),
+  },
+  totalLabel: {
+    fontFamily: PoppinsFont.Poppins700,
+    fontSize: scale(13),
+    color: '#1A1A2E',
+  },
+  totalAmount: {
+    fontFamily: PoppinsFont.Poppins700,
+    fontSize: scale(15),
+    color: Colors.primary,
+  },
+
+  // ── Bottom Actions ──
+  bottomActionBar: {
+    flexDirection: 'row',
+    gap: scale(10),
+    paddingHorizontal: scale(12),
+    paddingVertical: verticalScale(10),
+    backgroundColor: Colors.white,
+    borderTopWidth: 1,
+    borderTopColor: '#E5E7EB',
+  },
+  bottomActionBarInline: {
+    flexDirection: 'row',
+    gap: scale(10),
+    width: '100%',
+    marginTop: verticalScale(10),
+  },
+  actionBtn: {
+    flex: 1,
+    height: verticalScale(42),
+    borderRadius: scale(10),
     justifyContent: 'center',
-    alignItems: "center",
-    marginVertical: 15
-  }
+    alignItems: 'center',
+  },
+  actionBtnText: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(12),
+    color: Colors.white,
+  },
+  newOrderFooter: {
+    backgroundColor: Colors.white,
+    paddingHorizontal: scale(14),
+    paddingVertical: verticalScale(10),
+    borderTopWidth: 1,
+    borderTopColor: '#E5E7EB',
+    alignItems: 'center',
+  },
+  prepLabel: {
+    fontFamily: PoppinsFont.Poppins500,
+    fontSize: scale(11),
+    color: Colors.grey,
+    marginBottom: verticalScale(6),
+  },
+  prepStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: scale(10),
+  },
+  stepBtn: {
+    borderWidth: 1,
+    height: scale(36),
+    width: scale(36),
+    borderRadius: scale(8),
+    borderColor: '#D1D5DB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepBtnText: {
+    fontSize: scale(18),
+    color: '#1A1A2E',
+  },
+  stepValueBox: {
+    borderWidth: 1,
+    height: scale(36),
+    width: scale(56),
+    borderRadius: scale(8),
+    borderColor: '#D1D5DB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepValueText: {
+    fontFamily: PoppinsFont.Poppins600,
+    fontSize: scale(13),
+    color: '#1A1A2E',
+  },
 });
 export default OrderDetailsScreen;
 

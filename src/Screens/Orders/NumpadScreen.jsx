@@ -19,6 +19,7 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSelector } from 'react-redux';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import ThermalPrinter from 'react-native-thermal-printer';
 import { Colors } from '../../../important/Colors';
 
 const CART_STORAGE_KEY = '@pos_cart_items';
@@ -245,8 +246,20 @@ const NumpadScreen = ({ navigation }) => {
   const [streetSuggestions, setStreetSuggestions] = useState([]);
   const [isSearchingStreet, setIsSearchingStreet] = useState(false);
   const [userPickerVisible, setUserPickerVisible] = useState(false);
+  const [userSearchQuery, setUserSearchQuery] = useState('');
   const [areaPickerVisible, setAreaPickerVisible] = useState(false);
+  const [areaSearchQuery, setAreaSearchQuery] = useState('');
   const streetSearchTimeoutRef = useRef(null);
+
+  const handleResetCustomer = () => {
+    setSelectedUser(null);
+    setSelectedArea(null);
+    setStreetQuery('');
+    setHouseNo('');
+    setStreetSuggestions([]);
+    setUserSearchQuery('');
+    setAreaSearchQuery('');
+  };
 
   // Tables state
   const [tablesModalVisible, setTablesModalVisible] = useState(false);
@@ -256,6 +269,10 @@ const NumpadScreen = ({ navigation }) => {
   const [loadingTables, setLoadingTables] = useState(false);
 
   const [cartItems, setCartItems] = useState([]);
+  const [expandedCartItems, setExpandedCartItems] = useState({});
+  const toggleCartItemExpand = itemId => {
+    setExpandedCartItems(prev => ({ ...prev, [itemId]: !prev[itemId] }));
+  };
   const [modalVisible, setModalVisible] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [productAddonQtys, setProductAddonQtys] = useState({});
@@ -273,6 +290,20 @@ const NumpadScreen = ({ navigation }) => {
   // deal modal state: { [item_id]: { prod, addons, type, dressing } }
   const [dealModalVisible, setDealModalVisible] = useState(false);
   const [selectedDeal, setSelectedDeal] = useState(null);
+
+  // Edit Price dialog (matching foodola-pos)
+  const [priceDialog, setPriceDialog] = useState({
+    visible: false,
+    item: null,
+    price: '',
+  });
+
+  // Split Order states (matching foodola-pos)
+  const [splitModalVisible, setSplitModalVisible] = useState(false);
+  const [selectedSplitItems, setSelectedSplitItems] = useState([]);
+  const [splitPaymentType, setSplitPaymentType] = useState('cash'); // 'cash' | 'online'
+  const [isPlacingSplitOrder, setIsPlacingSplitOrder] = useState(false);
+  const [isSendingKitchenSlip, setIsSendingKitchenSlip] = useState(false);
   const [dealSelections, setDealSelections] = useState({});
 
   useEffect(() => {
@@ -312,7 +343,8 @@ const NumpadScreen = ({ navigation }) => {
             is_deal: 'yes',
             deal_id: String(it.product?.id || it.deal_id || ''),
             deal_name: it.product?.name || it.deal_name || '',
-            deal_price: String(it.unitPrice || it.product?.price || '0'),
+            deal_price: String(it.customPrice != null ? it.customPrice : (it.unitPrice || it.product?.price || '0')),
+            custom_price: it.customPrice != null ? String(it.customPrice) : null,
             deal_qty: it.quantity,
             deal_items: it.deal_items || [],
             total: String(it.totalPrice || it.unitPrice || '0'),
@@ -323,7 +355,10 @@ const NumpadScreen = ({ navigation }) => {
         if (it.rawTableItem) {
           return {
             ...it.rawTableItem,
+            price: String(it.customPrice != null ? it.customPrice : (it.unitPrice || it.rawTableItem.price || '0')),
+            custom_price: it.customPrice != null ? String(it.customPrice) : (it.rawTableItem.custom_price || null),
             quantity: it.quantity,
+            priceWithAddons: parseFloat(it.unitPrice) || 0,
           };
         }
         return {
@@ -337,7 +372,8 @@ const NumpadScreen = ({ navigation }) => {
           sku_id: String(it.product?.sku_id || ''),
           description: it.product?.description || '',
           cost: it.product?.cost || '0',
-          price: String(it.unitPrice || it.product?.price || '0'),
+          price: String(it.customPrice != null ? it.customPrice : (it.unitPrice || it.product?.price || '0')),
+          custom_price: it.customPrice != null ? String(it.customPrice) : null,
           discount: '0',
           qty: '100000',
           tax: '7',
@@ -466,7 +502,7 @@ const NumpadScreen = ({ navigation }) => {
     const { bUrl, bId } = await resolveBaseUrlAndBranch();
 
     if (!selectedTable && orderType === 'delivery') {
-      if (!selectedUser && !customerName) {
+      if (!selectedUser) {
         Alert.alert('Kunde fehlt', 'Bitte wählen Sie zuerst einen Kunden für die Lieferung aus oder geben Sie Kundendaten ein.');
         setOrderDetailsVisible(true);
         setIsPlacingOrder(false);
@@ -493,17 +529,21 @@ const NumpadScreen = ({ navigation }) => {
             is_deal: 'yes',
             deal_id: String(item.product?.id || item.deal_id || ''),
             deal_name: item.product?.name || item.deal_name || '',
-            deal_price: String(item.unitPrice || item.product?.price || '0'),
-            custom_price: null,
+            deal_price: String(item.customPrice != null ? item.customPrice : (item.unitPrice || item.product?.price || '0')),
+            custom_price: item.customPrice != null ? String(item.customPrice) : null,
             deal_qty: item.quantity,
             deal_items: item.deal_items || [],
             total: String(item.totalPrice || item.unitPrice || '0'),
           };
         }
+        const prod = item.product || {};
         return {
+          ...prod,
           ...item,
-          price: item.unitPrice || item.product?.price,
-          custom_price: null,
+          id: prod.id || item.id,
+          name: prod.name || item.name || '',
+          price: item.customPrice != null ? String(item.customPrice) : (item.unitPrice || prod.price),
+          custom_price: item.customPrice != null ? String(item.customPrice) : null,
           qty: item.quantity,
           is_deal: 'no',
           dressings: [],
@@ -525,11 +565,12 @@ const NumpadScreen = ({ navigation }) => {
       }, 0);
       const totalCombinedDiscount = (itemDiscountsTotal + discNum).toFixed(2);
 
-      const body = new URLSearchParams({
+      const effectiveBranchId = selectedTable?.branch_id ? String(selectedTable.branch_id) : String(bId);
+      const params = {
         token: POS_TOKEN,
         platform: 'pos',
-        branch_id: String(bId),
-        user_id: selectedUser ? String(selectedUser.id) : String(bId),
+        branch_id: effectiveBranchId,
+        user_id: selectedUser ? String(selectedUser.id) : effectiveBranchId,
         payment_type: paymentType,
         payment_status: 'paid',
         order_status: 'pending',
@@ -539,34 +580,55 @@ const NumpadScreen = ({ navigation }) => {
         total_metto_tax: String(mettoTotal),
         additional_pos_discount: discNum.toFixed(2),
         total_discount: String(totalCombinedDiscount),
-        shipping_cost: isShippingEnabled ? String(shippingCost) : '0',
-        shipping: isShippingEnabled ? '1' : '0',
         order_details: JSON.stringify(orderDetailsPayload),
-      });
+      };
 
       if (selectedTable) {
-        body.append('table_id', String(selectedTable.id));
-        body.append('order_type', 'dine_in');
+        params.table_id = String(selectedTable.id);
       } else {
-        body.append('order_type', orderType);
+        params.order_type = orderType;
+        params.shipping_cost = isShippingEnabled ? String(shippingCost) : '0';
+        params.shipping = isShippingEnabled ? '1' : '0';
         if (orderType === 'delivery') {
-          body.append('street', streetQuery || (selectedUser?.street || ''));
-          body.append('house_no', houseNo || (selectedUser?.house_no || ''));
-          body.append('postal_code', selectedArea?.postal_code || (selectedUser?.postal_code || ''));
-          body.append('city', selectedArea?.city || (selectedUser?.city || ''));
+          params.street = streetQuery || (selectedUser?.street || '');
+          params.house_no = houseNo || (selectedUser?.house_no || '');
+          params.postal_code = selectedArea?.postal_code || (selectedUser?.postal_code || '');
+          params.city = selectedArea?.city || (selectedUser?.city || '');
         }
       }
+
+      const formData = new FormData();
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== null) {
+          formData.append(k, String(v));
+        }
+      });
 
       const res = await fetch(`${bUrl}/API/POS/place_order.php`, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
           'Accept': 'application/json',
         },
-        body: body.toString(),
+        body: formData,
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch (parseErr) {
+        console.log('Non-JSON response from place_order.php:', res.status, rawText);
+        const cleanErr = String(rawText || '')
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 220);
+        Alert.alert(
+          'Fehler beim Bestellen',
+          `Server-Antwort ungültig (Status ${res.status}, table=${params.table_id || 'none'}, branch=${params.branch_id}, tblBranch=${selectedTable?.branch_id || '?'}, url=${bUrl}).${cleanErr ? `\n${cleanErr}` : ''}`,
+        );
+        return;
+      }
       if (data && (data.status === true || data.status === 'true' || data.statusCode === 200 || data.order_id)) {
         Alert.alert(
           'Erfolg',
@@ -586,6 +648,7 @@ const NumpadScreen = ({ navigation }) => {
         setIsShippingEnabled(false);
         setShippingCost('0.00');
         setOrderDetailsVisible(false);
+        handleResetCustomer();
         fetchTablesData();
       } else {
         const errMsg = data?.message || data?.msg || data?.error || 'Bestellung konnte nicht aufgegeben werden.';
@@ -1188,6 +1251,49 @@ const NumpadScreen = ({ navigation }) => {
     saveCart(nextCart);
   };
 
+  const openEditPriceDialog = (item) => {
+    const currentPrice = (
+      parseFloat(item.customPrice != null ? item.customPrice : (item.unitPrice || item.product?.price || '0')) || 0
+    ).toFixed(2);
+    setPriceDialog({
+      visible: true,
+      item,
+      price: currentPrice,
+    });
+  };
+
+  const handlePriceUpdate = () => {
+    if (!priceDialog.item) {
+      setPriceDialog({ visible: false, item: null, price: '' });
+      return;
+    }
+    const sanitized = String(priceDialog.price).replace(',', '.').trim();
+    const parsed = parseFloat(sanitized);
+    if (isNaN(parsed) || parsed < 0) {
+      Alert.alert('Ungültiger Preis', 'Bitte geben Sie einen gültigen Preis ein.');
+      return;
+    }
+
+    const newCustomPrice = Number(parsed.toFixed(2));
+    const nextCart = cartItems.map(it => {
+      if (it.id !== priceDialog.item.id) {
+        return it;
+      }
+      const qty = Number(it.quantity) || 1;
+      const unitStr = newCustomPrice.toFixed(2);
+      const totalStr = (newCustomPrice * qty).toFixed(2);
+      return {
+        ...it,
+        customPrice: newCustomPrice,
+        unitPrice: unitStr,
+        totalPrice: totalStr,
+      };
+    });
+
+    saveCart(nextCart);
+    setPriceDialog({ visible: false, item: null, price: '' });
+  };
+
   const clearCart = () => {
     if (cartItems.length === 0) {return;}
     Alert.alert(
@@ -1297,6 +1403,7 @@ const NumpadScreen = ({ navigation }) => {
         type: it.types?.[0] || it.type || null,
         dressing: it.dressings?.[0] || it.dressing || null,
         quantity: Number(it.quantity || it.qty || it.deal_qty) || 1,
+        customPrice: it.custom_price != null && it.custom_price !== '' && it.custom_price !== 'null' ? parseFloat(it.custom_price) : (it.customPrice != null ? parseFloat(it.customPrice) : null),
         unitPrice: (parseFloat(it.priceWithAddons || it.custom_price || it.customPrice || it.deal_price || it.price) || 0).toFixed(2),
         totalPrice: ((parseFloat(it.priceWithAddons || it.custom_price || it.customPrice || it.deal_price || it.price) || 0) * (Number(it.quantity || it.qty || it.deal_qty) || 1)).toFixed(2),
         rawTableItem: it,
@@ -1401,16 +1508,6 @@ const NumpadScreen = ({ navigation }) => {
     setStreetSuggestions([]);
   };
 
-  const toggleAddon = (addon) => {
-    setSelectedAddons(prev => {
-      const exists = prev.find(a => a.as_id === addon.as_id);
-      if (exists) {
-        return prev.filter(a => a.as_id !== addon.as_id);
-      }
-      return [...prev, addon];
-    });
-  };
-
   const modalTotal = useMemo(() => {
     if (!selectedProduct) {return '0.00';}
     let sum = parseFloat(selectedProduct.price) || 0;
@@ -1436,6 +1533,35 @@ const NumpadScreen = ({ navigation }) => {
 
   const calculateItemDetails = useCallback((item, discount = 0, orderTotal = 0) => {
     const isDeal = item.is_deal === 'yes' || item.isDeal || item.product?.isDeal;
+
+    if (item.customPrice != null) {
+      const customVal = parseFloat(item.customPrice) || 0;
+      const rawTax = item.tax ?? item.product?.tax;
+      const tax = (isDeal && (rawTax === null || rawTax === '' || rawTax === undefined))
+        ? 7
+        : Number(rawTax || 0);
+      let taxAmt = 0;
+      if (tax > 0) {
+        if (discount > 0 && orderTotal > 0) {
+          const discountedPerItem = customVal - (customVal / orderTotal) * discount;
+          taxAmt = Number((discountedPerItem - discountedPerItem / (1 + tax / 100)).toFixed(5));
+        } else {
+          taxAmt = Number((customVal - customVal / (1 + tax / 100)).toFixed(5));
+        }
+      }
+      const qty = Number(item.quantity || 1);
+      return {
+        itemTotal: customVal,
+        addonTotal: 0,
+        dressingsTotal: 0,
+        typesTotal: 0,
+        subtotal: customVal * qty,
+        taxAmt,
+        tax,
+        quantity: qty,
+        isDeal,
+      };
+    }
 
     if (isDeal) {
       let total = parseFloat(item.unitPrice || item.product?.price || item.deal_price || 0);
@@ -1622,6 +1748,355 @@ const NumpadScreen = ({ navigation }) => {
     return disc > rawCartTotal && rawCartTotal > 0;
   }, [additionalDiscount, rawCartTotal]);
 
+  const filteredUsers = useMemo(() => {
+    if (!userSearchQuery.trim()) {return users;}
+    const q = userSearchQuery.toLowerCase().trim();
+    return users.filter(u =>
+      (u.name && u.name.toLowerCase().includes(q)) ||
+      (u.phone && u.phone.toLowerCase().includes(q))
+    );
+  }, [users, userSearchQuery]);
+
+  const filteredAreas = useMemo(() => {
+    if (!areaSearchQuery.trim()) {return areas;}
+    const q = areaSearchQuery.toLowerCase().trim();
+    return areas.filter(a =>
+      (a.postal_code && String(a.postal_code).toLowerCase().includes(q)) ||
+      (a.city && String(a.city).toLowerCase().includes(q))
+    );
+  }, [areas, areaSearchQuery]);
+
+  // Split Order calculations & handlers (matching foodola-pos)
+  const splitTotal = useMemo(() => {
+    return selectedSplitItems.reduce((total, item) => {
+      const unit = parseFloat(item.customPrice != null ? item.customPrice : (item.unitPrice || item.product?.price || 0)) || 0;
+      return total + unit * (Number(item.quantity) || 1);
+    }, 0);
+  }, [selectedSplitItems]);
+
+  const { splitNettoTotal, splitMettoTotal } = useMemo(() => {
+    let netto = 0;
+    let metto = 0;
+    selectedSplitItems.forEach(item => {
+      const details = calculateItemDetails(item);
+      const isDealItem = item.is_deal === 'yes' || item.isDeal || item.product?.isDeal;
+      const rawTax = item.tax ?? item.product?.tax;
+      const effectiveTax = isDealItem && (rawTax === null || rawTax === '' || rawTax === undefined)
+        ? 7
+        : Number(rawTax || 0);
+
+      if (effectiveTax === 7) {
+        netto += details.taxAmt * (Number(item.quantity) || 1);
+      } else if (effectiveTax === 19) {
+        metto += details.taxAmt * (Number(item.quantity) || 1);
+      }
+    });
+    return {
+      splitNettoTotal: netto.toFixed(2),
+      splitMettoTotal: metto.toFixed(2),
+    };
+  }, [selectedSplitItems, calculateItemDetails]);
+
+  const openSplitOrderModal = () => {
+    if (cartItems.length === 0) {
+      Alert.alert('Hinweis', 'Der Warenkorb ist leer.');
+      return;
+    }
+    setSelectedSplitItems([]);
+    setSplitPaymentType('cash');
+    setSplitModalVisible(true);
+  };
+
+  const buildKitchenSlipReceipt = () => {
+    const now = new Date();
+    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const dateStr = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
+    let receipt = '';
+    receipt += "[C]<b><font size='tall'>KÜCHENBON</font></b>\n";
+    receipt += `[C]<b>Tisch: ${selectedTable?.table_name || selectedTable?.id}</b>\n`;
+    receipt += `[C]${dateStr} ${timeStr}\n`;
+    receipt += '------------------------------------------------\n';
+    cartItems.forEach(item => {
+      const qty = item.quantity || 1;
+      const name = item.product?.name || item.deal_name || 'Artikel';
+      receipt += `[L]<b>${qty}x ${name}</b>\n`;
+      const isDealItem = item.product?.isDeal || item.isDeal;
+      if (isDealItem && Array.isArray(item.deal_items)) {
+        item.deal_items.forEach(di => {
+          const p = di.items_products?.[0];
+          if (!p) {return;}
+          receipt += `[L]  • ${p.prod_name}\n`;
+          (p.types || []).forEach(t => {
+            receipt += `[L]    + ${t.ts_name}\n`;
+          });
+          (p.dressing || []).forEach(d => {
+            receipt += `[L]    + ${d.dressing_name}\n`;
+          });
+          (p.addons || []).forEach(a => {
+            receipt += `[L]    + ${a.as_name} x${a.quantity || 1}\n`;
+          });
+        });
+      } else {
+        if (item.type) {
+          receipt += `[L]  • ${item.type.type_title || 'Typ'}: ${item.type.ts_name}\n`;
+        }
+        const dressings = item.dressings || (item.dressing ? [item.dressing] : []);
+        dressings.forEach(d => {
+          receipt += `[L]  • Dressing: ${d.dressing_name}\n`;
+        });
+        (item.addons || []).forEach(a => {
+          receipt += `[L]  + ${a.as_name} x${a.quantity || 1}\n`;
+        });
+      }
+      receipt += '[L]\n';
+    });
+    receipt += '================================================\n\n\n';
+    return receipt;
+  };
+
+  const handlePrintKitchenSlip = async () => {
+    if (!selectedTable) {return;}
+    if (!cartItems || cartItems.length === 0) {
+      Alert.alert('Hinweis', 'Der Warenkorb ist leer.');
+      return;
+    }
+
+    setIsSendingKitchenSlip(true);
+    let pushSuccess = false;
+    let pushMessage = '';
+    let localPrinted = false;
+
+    try {
+      const bUrl = (baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
+      const body = `table_id=${encodeURIComponent(selectedTable.id)}&token=${encodeURIComponent(POS_TOKEN)}`;
+      const res = await fetch(`${bUrl}/API/POS/send_kitchen_push.php`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Accept': 'application/json',
+        },
+        body,
+      });
+      const rawText = await res.text();
+      let data = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch (_err) {
+        data = null;
+      }
+      if (data?.status) {
+        pushSuccess = true;
+      } else {
+        pushMessage = data?.message || 'Fehler beim Senden an die Küche.';
+      }
+    } catch (e) {
+      console.log('Error sending kitchen push:', e);
+      pushMessage = 'Netzwerkfehler beim Senden an die Küche.';
+    }
+
+    try {
+      const printerMac = await AsyncStorage.getItem('selectedPrinterMac');
+      if (printerMac) {
+        await ThermalPrinter.printBluetooth({
+          payload: buildKitchenSlipReceipt(),
+          macAddress: printerMac,
+          printerWidthMM: 80,
+          printerNbrCharactersPerLine: 48,
+          autoCut: true,
+        });
+        localPrinted = true;
+      }
+    } catch (printErr) {
+      console.log('Local thermal kitchen print skipped/failed:', printErr);
+    }
+
+    setIsSendingKitchenSlip(false);
+
+    if (pushSuccess && localPrinted) {
+      Alert.alert('Kitchen Slip', 'Küchenbon gesendet und lokal gedruckt.');
+    } else if (pushSuccess) {
+      Alert.alert('Kitchen Slip', 'Küchenbon erfolgreich an die Küche gesendet.');
+    } else if (localPrinted) {
+      Alert.alert('Kitchen Slip', 'Küchenbon lokal gedruckt.');
+    } else {
+      Alert.alert('Fehler', pushMessage || 'Küchenbon konnte nicht gesendet werden.');
+    }
+  };
+
+  const handleAddSplitItem = (cartItem) => {
+    setSelectedSplitItems(prev => {
+      const existing = prev.find(s => s.id === cartItem.id);
+      if (existing) {
+        if (existing.quantity < cartItem.quantity) {
+          return prev.map(s => (s.id === cartItem.id ? { ...s, quantity: s.quantity + 1 } : s));
+        }
+        return prev;
+      }
+      return [...prev, { ...cartItem, quantity: 1 }];
+    });
+  };
+
+  const handleRemoveSplitItem = (cartItem) => {
+    setSelectedSplitItems(prev => {
+      const existing = prev.find(s => s.id === cartItem.id);
+      if (existing) {
+        if (existing.quantity > 1) {
+          return prev.map(s => (s.id === cartItem.id ? { ...s, quantity: s.quantity - 1 } : s));
+        }
+        return prev.filter(s => s.id !== cartItem.id);
+      }
+      return prev;
+    });
+  };
+
+  const handlePlaceSplitOrder = async () => {
+    if (selectedSplitItems.length === 0) {
+      Alert.alert('Hinweis', 'Bitte wählen Sie mindestens einen Artikel zum Teilen aus.');
+      return;
+    }
+
+    setIsPlacingSplitOrder(true);
+    try {
+      const { bUrl, bId } = await resolveBaseUrlAndBranch();
+
+      const orderDetailsPayload = selectedSplitItems.map(item => {
+        if (item.product?.isDeal || item.isDeal) {
+          return {
+            is_deal: 'yes',
+            deal_id: String(item.product?.id || item.deal_id || ''),
+            deal_name: item.product?.name || item.deal_name || '',
+            deal_price: String(item.customPrice != null ? item.customPrice : (item.unitPrice || item.product?.price || '0')),
+            custom_price: item.customPrice != null ? String(item.customPrice) : null,
+            deal_qty: item.quantity,
+            deal_items: item.deal_items || [],
+            total: (
+              (parseFloat(item.customPrice != null ? item.customPrice : (item.unitPrice || item.product?.price || 0)) || 0) *
+              (Number(item.quantity) || 1)
+            ).toFixed(2),
+          };
+        }
+        const prod = item.product || {};
+        return {
+          ...prod,
+          ...item,
+          id: prod.id || item.id,
+          name: prod.name || item.name || '',
+          price: item.customPrice != null ? String(item.customPrice) : (item.unitPrice || prod.price),
+          custom_price: item.customPrice != null ? String(item.customPrice) : null,
+          qty: item.quantity,
+          is_deal: 'no',
+          dressings: [],
+          dressing: item.dressing ? [item.dressing] : [],
+          addons: item.addons || [],
+        };
+      });
+
+      const params = {
+        token: POS_TOKEN,
+        platform: 'pos',
+        branch_id: String(bId),
+        user_id: selectedUser ? String(selectedUser.id) : String(bId),
+        payment_type: splitPaymentType,
+        payment_status: 'paid',
+        order_status: 'pending',
+        payment_method: splitPaymentType === 'cash' ? 'Cash on delivery' : 'online',
+        total_amount: splitTotal.toFixed(2),
+        total_netto_tax: splitNettoTotal,
+        total_metto_tax: splitMettoTotal,
+        additional_pos_discount: '0.00',
+        total_discount: '0.00',
+        order_details: JSON.stringify(orderDetailsPayload),
+      };
+
+      if (selectedTable) {
+        params.table_id = String(selectedTable.id);
+      } else {
+        params.order_type = orderType;
+        params.shipping_cost = '0.00';
+        params.shipping = '0';
+      }
+
+      const formData = new FormData();
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== null) {
+          formData.append(k, String(v));
+        }
+      });
+
+      const res = await fetch(`${bUrl}/API/POS/place_order.php`, {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json',
+        },
+        body: formData,
+      });
+
+      const rawText = await res.text();
+      let data = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch (parseErr) {
+        Alert.alert('Fehler beim Bestellen', `Server-Antwort ungültig (Status ${res.status}).`);
+        return;
+      }
+
+      if (data && (data.status === true || data.status === 'true' || data.statusCode === 200 || data.order_id)) {
+        // Calculate remaining items
+        const remainingItems = cartItems
+          .map(cartItem => {
+            const splitItem = selectedSplitItems.find(s => s.id === cartItem.id);
+            if (!splitItem) {return cartItem;}
+            const newQty = (cartItem.quantity || 1) - (splitItem.quantity || 0);
+            if (newQty <= 0) {return null;}
+            const unit = parseFloat(cartItem.unitPrice || cartItem.product?.price || 0) || 0;
+            return {
+              ...cartItem,
+              quantity: newQty,
+              totalPrice: (unit * newQty).toFixed(2),
+            };
+          })
+          .filter(Boolean);
+
+        setSplitModalVisible(false);
+        setSelectedSplitItems([]);
+
+        if (remainingItems.length === 0) {
+          if (selectedTable) {
+            await clearTableOrder(selectedTable.id);
+            setSelectedTable(null);
+          } else {
+            await AsyncStorage.removeItem(CART_STORAGE_KEY);
+          }
+          saveCart([]);
+          fetchTablesData();
+          Alert.alert(
+            'Erfolg',
+            selectedTable
+              ? `Bestellung vollständig bezahlt! Tisch "${selectedTable.table_name}" wurde freigegeben.`
+              : 'Bestellung vollständig bezahlt!',
+          );
+        } else {
+          saveCart(remainingItems);
+          fetchTablesData();
+          Alert.alert(
+            'Teilzahlung erfolgreich',
+            selectedTable
+              ? `Teilbetrag (€${splitTotal.toFixed(2)}) bezahlt. Verbleibende Artikel auf Tisch "${selectedTable.table_name}" aktualisiert.`
+              : `Teilbetrag (€${splitTotal.toFixed(2)}) bezahlt. Verbleibende Artikel im Warenkorb aktualisiert.`,
+          );
+        }
+      } else {
+        const errMsg = data?.message || data?.msg || data?.error || 'Teilbestellung konnte nicht aufgegeben werden.';
+        Alert.alert('Fehler beim Bestellen', errMsg);
+      }
+    } catch (err) {
+      console.log('Error placing split order:', err);
+      Alert.alert('Netzwerkfehler', 'Verbindung zum Server fehlgeschlagen. Bitte prüfen Sie Ihre Verbindung.');
+    } finally {
+      setIsPlacingSplitOrder(false);
+    }
+  };
+
   const categoryTabs = useMemo(() => {
     const base = subcategories.length > 0 ? subcategories : categories;
     return [{ id: 'deals_tab', name: 'Deals', isDealsTab: true }, ...base];
@@ -1662,8 +2137,7 @@ const NumpadScreen = ({ navigation }) => {
   };
 
   const renderProductCard = (product) => {
-    const imgUri = getDynamicImageUrl(product.img, baseUrl);
-    const imageSource = imgUri ? { uri: imgUri } : null;
+    const formattedPrice = (parseFloat(product.price) || 0).toFixed(2);
 
     return (
       <TouchableOpacity
@@ -1676,26 +2150,11 @@ const NumpadScreen = ({ navigation }) => {
             <Text style={styles.dealBadgeText}>DEAL</Text>
           </View>
         )}
-        {imageSource ? (
-          <Image
-            source={imageSource}
-            style={styles.productThumbnail}
-            resizeMode="cover"
-          />
-        ) : (
-          <View style={styles.thumbnailFallback}>
-            <MaterialCommunityIcons
-              name={product.isDeal ? 'tag-outline' : 'silverware-fork-knife'}
-              size={24}
-              color="#bbb"
-            />
-          </View>
-        )}
         <View style={styles.productDetails}>
           <Text style={styles.productTitle} numberOfLines={2}>
             {product.name}
           </Text>
-          <Text style={styles.productCost}>€{product.price}</Text>
+          <Text style={styles.productCost}>€{formattedPrice}</Text>
         </View>
       </TouchableOpacity>
     );
@@ -1792,8 +2251,10 @@ const NumpadScreen = ({ navigation }) => {
               size={18}
               color="#d32f2f"
             />
-            <Text style={styles.headerItemOrderTypeText}>
-              {orderType === 'delivery' ? 'Delivery' : 'Pickup'}
+            <Text style={styles.headerItemOrderTypeText} numberOfLines={1}>
+              {orderType === 'delivery'
+                ? (selectedUser ? `Delivery (${selectedUser.name})` : 'Delivery')
+                : (selectedUser ? `Pickup (${selectedUser.name})` : 'Pickup')}
             </Text>
           </TouchableOpacity>
         )}
@@ -1807,6 +2268,34 @@ const NumpadScreen = ({ navigation }) => {
           <Text style={styles.headerItemText}>{grandTotal}</Text>
         </View>
       </View>
+
+      {/* Customer Info Header Banner (one line for knowledge) */}
+      {!selectedTable && (selectedUser || streetQuery || (orderType === 'delivery' && selectedArea)) && (
+        <TouchableOpacity
+          style={styles.customerTopBanner}
+          activeOpacity={0.8}
+          onPress={() => setOrderDetailsVisible(true)}>
+          <MaterialCommunityIcons name="account-circle" size={17} color="#1d4ed8" />
+          <Text style={styles.customerTopBannerText} numberOfLines={1}>
+            <Text style={styles.customerTopBannerBold}>
+              {selectedUser?.name || 'Kunde'}
+            </Text>
+            {selectedUser?.phone ? ` • 📞 ${selectedUser.phone}` : ''}
+            {streetQuery || selectedUser?.street
+              ? ` • 📍 ${streetQuery || selectedUser?.street}${houseNo || selectedUser?.house_no ? ` ${houseNo || selectedUser?.house_no}` : ''}`
+              : ''}
+            {selectedArea?.postal_code || selectedUser?.postal_code
+              ? `, ${selectedArea?.postal_code || selectedUser?.postal_code}${selectedArea?.city || selectedUser?.city ? ` ${selectedArea?.city || selectedUser?.city}` : ''}`
+              : ''}
+          </Text>
+          <TouchableOpacity
+            onPress={handleResetCustomer}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            style={styles.customerBannerClearBtn}>
+            <MaterialCommunityIcons name="close-circle" size={16} color="#64748b" />
+          </TouchableOpacity>
+        </TouchableOpacity>
+      )}
 
       <View style={styles.cartContainer}>
         {loading ? (
@@ -1827,14 +2316,25 @@ const NumpadScreen = ({ navigation }) => {
                 )}
               </View>
               {cartItems.length > 0 && (
-                <TouchableOpacity
-                  style={styles.cartClearBtn}
-                  onPress={clearCart}
-                  activeOpacity={0.7}
-                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                  <MaterialCommunityIcons name="trash-can-outline" size={14} color="#dc2626" />
-                  <Text style={styles.cartClearBtnText}>Leeren</Text>
-                </TouchableOpacity>
+                <View style={styles.cartHeaderRightActions}>
+                  <TouchableOpacity
+                    style={styles.cartSplitBtn}
+                    onPress={openSplitOrderModal}
+                    activeOpacity={0.7}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                    <MaterialCommunityIcons name="call-split" size={14} color="#1d4ed8" />
+                    <Text style={styles.cartSplitBtnText}>Split</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={styles.cartClearBtn}
+                    onPress={clearCart}
+                    activeOpacity={0.7}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                    <MaterialCommunityIcons name="trash-can-outline" size={14} color="#dc2626" />
+                    <Text style={styles.cartClearBtnText}>Leeren</Text>
+                  </TouchableOpacity>
+                </View>
               )}
             </View>
 
@@ -1858,6 +2358,12 @@ const NumpadScreen = ({ navigation }) => {
                     (item.addons && item.addons.length > 0)
                   );
                 const hasCustoms = hasDealCustoms || hasProdCustoms;
+                const isExpanded = Boolean(expandedCartItems[item.id]);
+                const customsCount = isDealItem
+                  ? (item.deal_items?.length || 0)
+                  : (item.type ? 1 : 0) +
+                    (item.dressings?.length || (item.dressing ? 1 : 0)) +
+                    (item.addons?.length || 0);
 
                 return (
                   <View style={styles.cartCard}>
@@ -1869,30 +2375,42 @@ const NumpadScreen = ({ navigation }) => {
                         <View style={styles.cartItemThumbFallback}>
                           <MaterialCommunityIcons
                             name={isDealItem ? 'tag-multiple-outline' : 'food-outline'}
-                            size={18}
+                            size={15}
                             color="#64748b"
                           />
                         </View>
                       )}
 
                       <View style={styles.cartCardHeadInfo}>
-                        <Text style={styles.cartItemName} numberOfLines={2}>
+                        <Text style={styles.cartItemName} numberOfLines={1}>
                           {item.product?.name || item.deal_name}
                         </Text>
-                        <Text style={styles.cartItemUnitPrice}>
-                          €{item.unitPrice || item.product?.price} × {item.quantity || 1}
-                        </Text>
+                        <View style={styles.cartItemUnitPriceRow}>
+                          <Text style={styles.cartItemUnitPrice}>
+                            €{(parseFloat(item.unitPrice || item.product?.price) || 0).toFixed(2)}
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() => openEditPriceDialog(item)}
+                            activeOpacity={0.7}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            style={styles.cartItemEditPriceBtn}>
+                            <MaterialCommunityIcons name="pencil-outline" size={12} color="#2563eb" />
+                          </TouchableOpacity>
+                          <Text style={styles.cartItemUnitPrice}>
+                            × {item.quantity || 1}
+                          </Text>
+                        </View>
                       </View>
 
                       <View style={styles.cartCardPriceWrap}>
                         <Text style={styles.cartItemSubtotal}>
-                          €{item.totalPrice || item.unitPrice}
+                          €{(parseFloat(item.totalPrice || item.unitPrice) || 0).toFixed(2)}
                         </Text>
                       </View>
                     </View>
 
-                    {/* Middle: Full-width Customizations */}
-                    {hasCustoms && (
+                    {/* Expandable Customizations Dropdown */}
+                    {hasCustoms && isExpanded && (
                       <View style={styles.cartCustomizationsBox}>
                         {isDealItem ? (
                           <View style={styles.dealSubDetails}>
@@ -1944,7 +2462,7 @@ const NumpadScreen = ({ navigation }) => {
                       </View>
                     )}
 
-                    {/* Bottom Action Row: Stepper [- QTY +] on left, Trash on right */}
+                    {/* Bottom Action Row: Stepper [- QTY +] on left, Dropdown toggle (if addons), Trash on right */}
                     <View style={styles.cartCardBottom}>
                       <View style={styles.cartStepperWrap}>
                         <TouchableOpacity
@@ -1952,7 +2470,7 @@ const NumpadScreen = ({ navigation }) => {
                           onPress={() => updateQuantity(item.id, -1)}
                           activeOpacity={0.7}
                           hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                          <MaterialCommunityIcons name="minus" size={15} color="#334155" />
+                          <MaterialCommunityIcons name="minus" size={13} color="#334155" />
                         </TouchableOpacity>
                         <Text style={styles.cartStepperQty}>{item.quantity || 1}</Text>
                         <TouchableOpacity
@@ -1960,16 +2478,33 @@ const NumpadScreen = ({ navigation }) => {
                           onPress={() => updateQuantity(item.id, 1)}
                           activeOpacity={0.7}
                           hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                          <MaterialCommunityIcons name="plus" size={15} color="#fff" />
+                          <MaterialCommunityIcons name="plus" size={13} color="#fff" />
                         </TouchableOpacity>
                       </View>
+
+                      {hasCustoms && (
+                        <TouchableOpacity
+                          style={styles.cartCustomsToggleBtn}
+                          onPress={() => toggleCartItemExpand(item.id)}
+                          activeOpacity={0.7}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                          <Text style={styles.cartCustomsToggleText}>
+                            Extras ({customsCount})
+                          </Text>
+                          <MaterialCommunityIcons
+                            name={isExpanded ? 'chevron-up' : 'chevron-down'}
+                            size={14}
+                            color="#2563eb"
+                          />
+                        </TouchableOpacity>
+                      )}
 
                       <TouchableOpacity
                         onPress={() => deleteCartItem(item.id)}
                         style={styles.cartRemoveBtn}
                         activeOpacity={0.7}
                         hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                        <MaterialCommunityIcons name="trash-can-outline" size={16} color="#ef4444" />
+                        <MaterialCommunityIcons name="trash-can-outline" size={14} color="#ef4444" />
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -1989,13 +2524,13 @@ const NumpadScreen = ({ navigation }) => {
             {/* Cart Summary Footer */}
             {cartItems.length > 0 && (
               <View style={styles.cartSummaryFooter}>
-                {/* Row 1: Taxes side-by-side */}
+                {/* Row 1: Taxes side-by-side (inline single line) */}
                 <View style={styles.summaryDualRow}>
-                  <View style={styles.summaryDualCol}>
+                  <View style={styles.summaryInlineCol}>
                     <Text style={styles.summaryRowLabel}>MwSt. (7%):</Text>
                     <Text style={styles.summaryRowVal}>€{nettoTotal}</Text>
                   </View>
-                  <View style={styles.summaryDualCol}>
+                  <View style={styles.summaryInlineCol}>
                     <Text style={styles.summaryRowLabel}>MwSt. (19%):</Text>
                     <Text style={styles.summaryRowVal}>€{mettoTotal}</Text>
                   </View>
@@ -2027,7 +2562,7 @@ const NumpadScreen = ({ navigation }) => {
                       </Text>
                     )}
                   </View>
-                  <View style={styles.summaryDualCol}>
+                  <View style={styles.summaryInlineCol}>
                     <TouchableOpacity
                       style={styles.shippingCheckboxRow}
                       onPress={toggleShipping}
@@ -2059,6 +2594,49 @@ const NumpadScreen = ({ navigation }) => {
                     )}
                   </View>
                 </View>
+
+                {selectedTable && (
+                  <View style={styles.tableActionsRow}>
+                    <TouchableOpacity
+                      style={[styles.kitchenSlipActionBtn, isSendingKitchenSlip && styles.btnDisabled]}
+                      onPress={handlePrintKitchenSlip}
+                      disabled={isSendingKitchenSlip}
+                      activeOpacity={0.8}>
+                      {isSendingKitchenSlip ? (
+                        <ActivityIndicator size="small" color="#0f766e" />
+                      ) : (
+                        <>
+                          <MaterialCommunityIcons name="printer-outline" size={14} color="#0f766e" />
+                          <Text style={styles.kitchenSlipActionBtnText} numberOfLines={1}>Kitchen Slip</Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[
+                        styles.tablePlaceOrderBtn,
+                        (isPlacingOrder || isInvalidDiscount || cartItems.length === 0) && styles.btnDisabled,
+                      ]}
+                      onPress={handlePlaceOrder}
+                      disabled={isPlacingOrder || isInvalidDiscount || cartItems.length === 0}
+                      activeOpacity={0.8}>
+                      {isPlacingOrder ? (
+                        <ActivityIndicator size="small" color="#ffffff" />
+                      ) : (
+                        <>
+                          <MaterialCommunityIcons name="check-circle-outline" size={14} color="#ffffff" />
+                          <Text style={styles.tablePlaceOrderBtnText} numberOfLines={1}>Place Order</Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.splitOrderActionBtn, styles.tableActionHalfBtn]}
+                      onPress={openSplitOrderModal}
+                      activeOpacity={0.8}>
+                      <MaterialCommunityIcons name="call-split" size={14} color="#1d4ed8" />
+                      <Text style={styles.splitOrderActionBtnText} numberOfLines={1}>Split Order</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
 
                 {/* Row 3: Payment Buttons & Grand Total */}
                 <View style={styles.summaryBottomRow}>
@@ -2636,7 +3214,10 @@ const NumpadScreen = ({ navigation }) => {
 
             <TouchableOpacity
               style={styles.formDropdown}
-              onPress={() => setUserPickerVisible(!userPickerVisible)}>
+              onPress={() => {
+                setUserPickerVisible(!userPickerVisible);
+                if (userPickerVisible) {setUserSearchQuery('');}
+              }}>
               <Text
                 style={[
                   styles.formDropdownText,
@@ -2652,26 +3233,41 @@ const NumpadScreen = ({ navigation }) => {
 
             {userPickerVisible && (
               <View style={styles.dropdownPickerList}>
+                <View style={styles.userSearchWrap}>
+                  <MaterialCommunityIcons name="magnify" size={18} color="#94a3b8" />
+                  <TextInput
+                    style={styles.userSearchInput}
+                    placeholder="Name oder Telefon suchen..."
+                    placeholderTextColor="#94a3b8"
+                    value={userSearchQuery}
+                    onChangeText={setUserSearchQuery}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    clearButtonMode="while-editing"
+                  />
+                </View>
                 <ScrollView nestedScrollEnabled style={styles.dropdownPickerScroll}>
                   {selectedUser && (
                     <TouchableOpacity
                       style={[styles.dropdownPickerItem, { backgroundColor: '#fef2f2' }]}
                       onPress={() => {
-                        setSelectedUser(null);
+                        handleResetCustomer();
                         setUserPickerVisible(false);
+                        setUserSearchQuery('');
                       }}>
                       <Text style={[styles.dropdownPickerItemText, { color: '#ef4444', fontWeight: '600' }]}>
                         ✕ Gast / Kunde abwählen
                       </Text>
                     </TouchableOpacity>
                   )}
-                  {users.map(u => (
+                  {filteredUsers.map(u => (
                     <TouchableOpacity
                       key={u.id}
                       style={styles.dropdownPickerItem}
                       onPress={() => {
                         setSelectedUser(u);
                         setUserPickerVisible(false);
+                        setUserSearchQuery('');
                         if (u.street && !streetQuery) {
                           setStreetQuery(u.street);
                         }
@@ -2690,8 +3286,10 @@ const NumpadScreen = ({ navigation }) => {
                       </Text>
                     </TouchableOpacity>
                   ))}
-                  {users.length === 0 && (
-                    <Text style={styles.dropdownPickerEmpty}>Keine Benutzer gefunden</Text>
+                  {filteredUsers.length === 0 && (
+                    <Text style={styles.dropdownPickerEmpty}>
+                      {userSearchQuery.trim() ? 'Kein Treffer gefunden' : 'Keine Benutzer gefunden'}
+                    </Text>
                   )}
                 </ScrollView>
               </View>
@@ -2701,7 +3299,10 @@ const NumpadScreen = ({ navigation }) => {
               <>
                 <TouchableOpacity
                   style={styles.formDropdown}
-                  onPress={() => setAreaPickerVisible(!areaPickerVisible)}>
+                  onPress={() => {
+                    setAreaPickerVisible(!areaPickerVisible);
+                    if (areaPickerVisible) {setAreaSearchQuery('');}
+                  }}>
                   <Text style={styles.formDropdownText} numberOfLines={1}>
                     {selectedArea ? selectedArea.postal_code : 'Select area...'}
                   </Text>
@@ -2710,22 +3311,38 @@ const NumpadScreen = ({ navigation }) => {
 
                 {areaPickerVisible && (
                   <View style={styles.dropdownPickerList}>
+                    <View style={styles.userSearchWrap}>
+                      <MaterialCommunityIcons name="magnify" size={18} color="#94a3b8" />
+                      <TextInput
+                        style={styles.userSearchInput}
+                        placeholder="PLZ oder Ort suchen..."
+                        placeholderTextColor="#94a3b8"
+                        value={areaSearchQuery}
+                        onChangeText={setAreaSearchQuery}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        clearButtonMode="while-editing"
+                      />
+                    </View>
                     <ScrollView nestedScrollEnabled style={styles.dropdownPickerScroll}>
-                      {areas.map(a => (
+                      {filteredAreas.map(a => (
                         <TouchableOpacity
                           key={a.id}
                           style={styles.dropdownPickerItem}
                           onPress={() => {
                             setSelectedArea(a);
                             setAreaPickerVisible(false);
+                            setAreaSearchQuery('');
                           }}>
                           <Text style={styles.dropdownPickerItemText}>
-                            {a.postal_code}
+                            {a.postal_code}{a.city ? ` • ${a.city}` : ''}
                           </Text>
                         </TouchableOpacity>
                       ))}
-                      {areas.length === 0 && (
-                        <Text style={styles.dropdownPickerEmpty}>Keine Bereiche gefunden</Text>
+                      {filteredAreas.length === 0 && (
+                        <Text style={styles.dropdownPickerEmpty}>
+                          {areaSearchQuery.trim() ? 'Kein Treffer gefunden' : 'Keine Bereiche gefunden'}
+                        </Text>
                       )}
                     </ScrollView>
                   </View>
@@ -2833,6 +3450,257 @@ const NumpadScreen = ({ navigation }) => {
                 )}
               </ScrollView>
             )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Edit Price Modal (matching foodola-pos) */}
+      <Modal
+        visible={priceDialog.visible}
+        animationType="fade"
+        transparent
+        statusBarTranslucent
+        onRequestClose={() => setPriceDialog({ visible: false, item: null, price: '' })}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.priceModalBackdrop}>
+          <View style={styles.priceModalBox}>
+            <View style={styles.priceModalHeader}>
+              <View style={styles.priceModalTitleWrap}>
+                <Text style={styles.priceModalTitle}>Preis bearbeiten</Text>
+                <Text style={styles.priceModalSubtitle} numberOfLines={1}>
+                  {priceDialog.item?.product?.name || priceDialog.item?.deal_name || 'Artikel'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setPriceDialog({ visible: false, item: null, price: '' })}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <MaterialCommunityIcons name="close" size={20} color="#64748b" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.priceModalInputWrap}>
+              <Text style={styles.priceModalEuro}>€</Text>
+              <TextInput
+                style={styles.priceModalInput}
+                keyboardType="decimal-pad"
+                autoFocus
+                selectTextOnFocus
+                value={priceDialog.price}
+                onChangeText={text => setPriceDialog(prev => ({ ...prev, price: text }))}
+                onSubmitEditing={handlePriceUpdate}
+                returnKeyType="done"
+              />
+            </View>
+
+            <View style={styles.priceModalActions}>
+              <TouchableOpacity
+                style={styles.priceModalCancelBtn}
+                onPress={() => setPriceDialog({ visible: false, item: null, price: '' })}>
+                <Text style={styles.priceModalCancelText}>Abbrechen</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.priceModalSaveBtn}
+                onPress={handlePriceUpdate}>
+                <Text style={styles.priceModalSaveText}>Speichern</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Split Order Modal (matching foodola-pos) */}
+      <Modal
+        visible={splitModalVisible}
+        animationType="slide"
+        transparent
+        statusBarTranslucent
+        onRequestClose={() => setSplitModalVisible(false)}>
+        <View style={styles.splitModalBackdrop}>
+          <View style={styles.splitModalSheet}>
+            <View style={styles.splitModalHeader}>
+              <View style={styles.splitModalTitleWrap}>
+                <View style={styles.splitTitleRow}>
+                  <MaterialCommunityIcons name="call-split" size={20} color="#1d4ed8" />
+                  <Text style={styles.splitModalTitle}>Split Order</Text>
+                </View>
+                <Text style={styles.splitModalSubtitle}>
+                  {selectedTable ? `Tisch: ${selectedTable.table_name}` : 'Warenkorb aufteilen'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setSplitModalVisible(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <MaterialCommunityIcons name="close" size={22} color="#64748b" />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              style={styles.splitModalScroll}
+              contentContainerStyle={styles.splitModalScrollInner}
+              showsVerticalScrollIndicator={true}>
+              {cartItems.map((item) => {
+                const foundSplit = selectedSplitItems.find(s => s.id === item.id);
+                const splitQty = foundSplit?.quantity || 0;
+                const remainingQty = (item.quantity || 1) - splitQty;
+                const unitPrice = parseFloat(item.customPrice != null ? item.customPrice : (item.unitPrice || item.product?.price || 0)) || 0;
+                const splitSubtotal = (unitPrice * splitQty).toFixed(2);
+
+                const isDealItem = item.product?.isDeal || item.isDeal;
+                const hasDealCustoms = isDealItem && item.deal_items && item.deal_items.length > 0;
+                const hasProdCustoms =
+                  !isDealItem &&
+                  Boolean(
+                    item.type ||
+                    (item.dressings && item.dressings.length > 0) ||
+                    item.dressing ||
+                    (item.addons && item.addons.length > 0)
+                  );
+
+                return (
+                  <View key={item.id} style={styles.splitItemCard}>
+                    <View style={styles.splitItemTop}>
+                      <View style={styles.splitItemInfo}>
+                        <Text style={styles.splitItemTitle} numberOfLines={2}>
+                          {item.product?.name || item.deal_name}
+                        </Text>
+                        <Text style={styles.splitItemPrice}>
+                          €{unitPrice.toFixed(2)} × {item.quantity || 1}
+                        </Text>
+                      </View>
+                      <View style={styles.splitItemSubtotalWrap}>
+                        <Text style={styles.splitItemSubtotalLabel}>Split Betrag:</Text>
+                        <Text style={styles.splitItemSubtotalVal}>€{splitSubtotal}</Text>
+                      </View>
+                    </View>
+
+                    {(hasDealCustoms || hasProdCustoms) && (
+                      <View style={styles.splitItemCustoms}>
+                        {isDealItem ? (
+                          (item.deal_items || []).map((di, diIdx) => {
+                            const p = di.items_products?.[0];
+                            if (!p) {
+                              return null;
+                            }
+                            return (
+                              <Text key={diIdx} style={styles.splitCustomText}>
+                                • {p.prod_name}
+                              </Text>
+                            );
+                          })
+                        ) : (
+                          <>
+                            {item.type && (
+                              <Text style={styles.splitCustomText}>
+                                • {item.type.type_title || 'Typ'}: {item.type.ts_name}
+                              </Text>
+                            )}
+                            {(item.dressings || (item.dressing ? [item.dressing] : [])).map(d => (
+                              <Text key={d.ds_id} style={styles.splitCustomText}>
+                                • Dressing: {d.dressing_name}
+                              </Text>
+                            ))}
+                            {(item.addons || []).map(a => (
+                              <Text key={a.as_id} style={styles.splitCustomText}>
+                                + {a.as_name}
+                              </Text>
+                            ))}
+                          </>
+                        )}
+                      </View>
+                    )}
+
+                    <View style={styles.splitItemBottom}>
+                      <Text style={styles.splitRemainingText}>
+                        Verbleibend: <Text style={styles.splitRemainingBold}>{remainingQty}</Text>
+                      </Text>
+                      <View style={styles.splitStepper}>
+                        <TouchableOpacity
+                          style={[styles.splitStepperBtn, splitQty === 0 && styles.splitStepperBtnDisabled]}
+                          onPress={() => handleRemoveSplitItem(item)}
+                          disabled={splitQty === 0}>
+                          <MaterialCommunityIcons name="minus" size={16} color={splitQty === 0 ? '#cbd5e1' : '#334155'} />
+                        </TouchableOpacity>
+                        <View style={styles.splitStepperQtyBox}>
+                          <Text style={styles.splitStepperQtyText}>{splitQty}</Text>
+                        </View>
+                        <TouchableOpacity
+                          style={[styles.splitStepperBtn, remainingQty === 0 && styles.splitStepperBtnDisabled]}
+                          onPress={() => handleAddSplitItem(item)}
+                          disabled={remainingQty === 0}>
+                          <MaterialCommunityIcons name="plus" size={16} color={remainingQty === 0 ? '#cbd5e1' : '#1d4ed8'} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  </View>
+                );
+              })}
+            </ScrollView>
+
+            <View style={styles.splitModalFooter}>
+              {/* Payment Type Selection */}
+              <View style={styles.splitPaymentRow}>
+                <Text style={styles.splitPaymentLabel}>Zahlungsart:</Text>
+                <View style={styles.splitPaymentBtns}>
+                  <TouchableOpacity
+                    style={[styles.splitPaymentBtn, splitPaymentType === 'cash' && styles.splitPaymentBtnActive]}
+                    onPress={() => setSplitPaymentType('cash')}>
+                    <MaterialCommunityIcons
+                      name="cash"
+                      size={14}
+                      color={splitPaymentType === 'cash' ? '#fff' : '#444'}
+                    />
+                    <Text style={[styles.splitPaymentBtnText, splitPaymentType === 'cash' && styles.splitPaymentBtnTextActive]}>
+                      Cash
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.splitPaymentBtn, splitPaymentType === 'online' && styles.splitPaymentBtnActive]}
+                    onPress={() => setSplitPaymentType('online')}>
+                    <MaterialCommunityIcons
+                      name="credit-card-outline"
+                      size={14}
+                      color={splitPaymentType === 'online' ? '#fff' : '#444'}
+                    />
+                    <Text style={[styles.splitPaymentBtnText, splitPaymentType === 'online' && styles.splitPaymentBtnTextActive]}>
+                      Online
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* Tax & Total */}
+              <View style={styles.splitSummaryRow}>
+                <View style={styles.splitTaxCol}>
+                  <Text style={styles.splitTaxText}>MwSt. (7%): €{splitNettoTotal}</Text>
+                  <Text style={styles.splitTaxText}>MwSt. (19%): €{splitMettoTotal}</Text>
+                </View>
+                <View style={styles.splitTotalCol}>
+                  <Text style={styles.splitTotalLabel}>Split Total:</Text>
+                  <Text style={styles.splitTotalVal}>€{splitTotal.toFixed(2)}</Text>
+                </View>
+              </View>
+
+              <TouchableOpacity
+                style={[
+                  styles.splitSubmitBtn,
+                  (selectedSplitItems.length === 0 || isPlacingSplitOrder) && styles.splitSubmitBtnDisabled,
+                ]}
+                onPress={handlePlaceSplitOrder}
+                disabled={selectedSplitItems.length === 0 || isPlacingSplitOrder}
+                activeOpacity={0.8}>
+                {isPlacingSplitOrder ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <>
+                    <MaterialCommunityIcons name="check-circle-outline" size={18} color="#fff" />
+                    <Text style={styles.splitSubmitBtnText}>
+                      Teilbestellung aufgeben • €{splitTotal.toFixed(2)}
+                    </Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -2962,37 +3830,38 @@ const styles = StyleSheet.create({
     color: '#dc2626',
   },
   cartListContent: {
-    paddingVertical: 6,
+    paddingVertical: 4,
     paddingHorizontal: 8,
   },
   cartCard: {
     backgroundColor: '#ffffff',
-    borderRadius: 12,
-    padding: 10,
-    marginBottom: 8,
+    borderRadius: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    marginBottom: 5,
     borderWidth: 1,
     borderColor: '#e8edf2',
     shadowColor: '#0f172a',
     shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 3,
-    elevation: 1.5,
+    shadowOpacity: 0.04,
+    shadowRadius: 2,
+    elevation: 1,
   },
   cartCardTop: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
+    alignItems: 'center',
+    gap: 8,
   },
   cartItemThumb: {
-    width: 44,
-    height: 44,
-    borderRadius: 8,
+    width: 32,
+    height: 32,
+    borderRadius: 6,
     backgroundColor: '#f1f5f9',
   },
   cartItemThumbFallback: {
-    width: 44,
-    height: 44,
-    borderRadius: 8,
+    width: 32,
+    height: 32,
+    borderRadius: 6,
     backgroundColor: '#f1f5f9',
     alignItems: 'center',
     justifyContent: 'center',
@@ -3001,15 +3870,15 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   cartItemName: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '700',
     color: '#0f172a',
-    lineHeight: 17,
+    lineHeight: 16,
   },
   cartItemUnitPrice: {
     fontSize: 11,
     color: '#64748b',
-    marginTop: 2,
+    marginTop: 1,
     fontWeight: '500',
   },
   cartCardPriceWrap: {
@@ -3048,45 +3917,61 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 8,
-    paddingTop: 7,
+    marginTop: 4,
+    paddingTop: 4,
     borderTopWidth: 1,
     borderTopColor: '#f8fafc',
+  },
+  cartCustomsToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 5,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#dbeafe',
+  },
+  cartCustomsToggleText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: '#2563eb',
   },
   cartStepperWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
     borderColor: '#cbd5e1',
-    borderRadius: 8,
+    borderRadius: 6,
     backgroundColor: '#ffffff',
     overflow: 'hidden',
   },
   cartStepperBtnMinus: {
-    width: 28,
-    height: 26,
+    width: 24,
+    height: 22,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#f8fafc',
   },
   cartStepperQty: {
-    minWidth: 28,
+    minWidth: 24,
     textAlign: 'center',
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '700',
     color: '#0f172a',
   },
   cartStepperBtnPlus: {
-    width: 28,
-    height: 26,
+    width: 24,
+    height: 22,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#16a34a',
   },
   cartRemoveBtn: {
-    width: 28,
-    height: 26,
-    borderRadius: 6,
+    width: 24,
+    height: 22,
+    borderRadius: 5,
     backgroundColor: '#fef2f2',
     borderWidth: 1,
     borderColor: '#fee2e2',
@@ -3121,9 +4006,9 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderColor: '#e2e8f0',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    gap: 3,
     elevation: 4,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: -2 },
@@ -3132,13 +4017,18 @@ const styles = StyleSheet.create({
   },
   summaryDualRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
   },
   summaryDualCol: {
     flexDirection: 'column',
     alignItems: 'flex-start',
-    gap: 2,
+    gap: 1,
+  },
+  summaryInlineCol: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   discountRow: {
     flexDirection: 'row',
@@ -3164,11 +4054,11 @@ const styles = StyleSheet.create({
   discountInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    width: 68,
-    height: 24,
+    width: 64,
+    height: 22,
     borderWidth: 1,
     borderColor: '#cbd5e1',
-    borderRadius: 6,
+    borderRadius: 5,
     backgroundColor: '#fff',
     paddingHorizontal: 5,
   },
@@ -3192,11 +4082,11 @@ const styles = StyleSheet.create({
   shippingInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    width: 68,
-    height: 24,
+    width: 64,
+    height: 22,
     borderWidth: 1,
     borderColor: '#cbd5e1',
-    borderRadius: 6,
+    borderRadius: 5,
     backgroundColor: '#fff',
     paddingHorizontal: 5,
   },
@@ -3218,8 +4108,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     borderTopWidth: 1,
     borderColor: '#f1f5f9',
-    paddingTop: 6,
-    marginTop: 2,
+    paddingTop: 4,
+    marginTop: 1,
   },
   paymentTypeRow: {
     flexDirection: 'row',
@@ -3229,8 +4119,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingVertical: 4,
-    paddingHorizontal: 10,
+    paddingVertical: 3,
+    paddingHorizontal: 9,
     borderRadius: 6,
     borderWidth: 1,
     borderColor: '#cbd5e1',
@@ -3285,7 +4175,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: '#e0e0e0',
     paddingHorizontal: 8,
-    paddingVertical: 6,
+    paddingVertical: 4,
     borderTopWidth: 1,
     borderColor: '#ccc',
   },
@@ -3296,12 +4186,12 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   prefixNumber: {
-    fontSize: 15,
+    fontSize: 14,
     color: '#333',
   },
   inputField: {
     flex: 1,
-    minHeight: 40,
+    minHeight: 32,
     backgroundColor: '#fff',
     borderWidth: 1,
     borderColor: '#aaa',
@@ -3309,7 +4199,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   inputText: {
-    fontSize: 18,
+    fontSize: 16,
     color: '#000',
   },
   backspaceBtn: {
@@ -3324,19 +4214,19 @@ const styles = StyleSheet.create({
     borderColor: '#ccc',
   },
   sideCell: {
-    width: 50,
+    width: 48,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#d5d5d5',
     borderRightWidth: 1,
     borderColor: '#ccc',
-    paddingVertical: 15,
+    paddingVertical: 8,
   },
   cell: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 15,
+    paddingVertical: 8,
     borderLeftWidth: 1,
     borderColor: '#ccc',
   },
@@ -3344,12 +4234,12 @@ const styles = StyleSheet.create({
     backgroundColor: '#d8d8d8',
   },
   bigNum: {
-    fontSize: 24,
+    fontSize: 20,
     fontWeight: '600',
     color: '#111',
   },
   plusSign: {
-    fontSize: 20,
+    fontSize: 17,
     fontWeight: 'bold',
     color: '#111',
   },
@@ -3377,7 +4267,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 14,
+    paddingVertical: 9,
     borderRightWidth: 1,
     borderColor: '#ccc',
   },
@@ -3427,7 +4317,7 @@ const styles = StyleSheet.create({
     color: '#ffffff',
   },
   productGrid: {
-    height: 250,
+    height: 156,
     paddingVertical: 4,
   },
   productRowsContainer: {
@@ -3439,8 +4329,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   productCard: {
-    width: 140,
-    height: 114,
+    width: 125,
+    height: 68,
     backgroundColor: '#ffffff',
     borderRadius: 8,
     overflow: 'hidden',
@@ -3453,31 +4343,19 @@ const styles = StyleSheet.create({
     shadowRadius: 2,
     marginRight: 8,
   },
-  productThumbnail: {
-    width: '100%',
-    height: 60,
-    backgroundColor: '#f0f0f0',
-  },
-  thumbnailFallback: {
-    width: '100%',
-    height: 60,
-    backgroundColor: '#f5f5f5',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   productDetails: {
     flex: 1,
-    padding: 4,
+    padding: 8,
     justifyContent: 'space-between',
   },
   productTitle: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: '#111',
-    lineHeight: 14,
+    lineHeight: 16,
   },
   productCost: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     color: '#2e7d32',
     alignSelf: 'flex-end',
@@ -3871,12 +4749,29 @@ const styles = StyleSheet.create({
     color: '#999',
   },
   dropdownPickerList: {
-    maxHeight: 180,
+    maxHeight: 240,
     borderWidth: 1,
     borderColor: '#e0e0e0',
     borderRadius: 8,
     marginBottom: 12,
     backgroundColor: '#fafafa',
+  },
+  userSearchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderColor: '#e2e8f0',
+    paddingHorizontal: 10,
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 8,
+    borderTopRightRadius: 8,
+  },
+  userSearchInput: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    fontSize: 14,
+    color: '#222',
   },
   dropdownPickerScroll: {
     paddingVertical: 4,
@@ -4213,5 +5108,439 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: '#222',
+  },
+  cartItemUnitPriceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+  },
+  cartItemEditPriceBtn: {
+    padding: 3,
+    backgroundColor: '#eff6ff',
+    borderRadius: 4,
+    borderWidth: 0.5,
+    borderColor: '#bfdbfe',
+  },
+  priceModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  priceModalBox: {
+    backgroundColor: '#ffffff',
+    borderRadius: 16,
+    width: '100%',
+    maxWidth: 340,
+    padding: 20,
+    elevation: 6,
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 8,
+  },
+  priceModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 16,
+  },
+  priceModalTitleWrap: {
+    flex: 1,
+    marginRight: 10,
+  },
+  priceModalTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  priceModalSubtitle: {
+    fontSize: 13,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  priceModalInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderColor: '#2563eb',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    marginBottom: 20,
+    backgroundColor: '#f8fafc',
+  },
+  priceModalEuro: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#0f172a',
+    marginRight: 6,
+  },
+  priceModalInput: {
+    flex: 1,
+    height: 48,
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  priceModalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+  },
+  priceModalCancelBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    backgroundColor: '#f1f5f9',
+  },
+  priceModalCancelText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#64748b',
+  },
+  priceModalSaveBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    borderRadius: 8,
+    backgroundColor: '#2563eb',
+  },
+  priceModalSaveText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#ffffff',
+  },
+  customerTopBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#eff6ff',
+    borderBottomWidth: 1,
+    borderColor: '#bfdbfe',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    gap: 6,
+  },
+  customerTopBannerText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#1e3a8a',
+  },
+  customerTopBannerBold: {
+    fontWeight: '700',
+    color: '#1d4ed8',
+  },
+  customerBannerClearBtn: {
+    padding: 2,
+  },
+  cartHeaderRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  cartSplitBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  cartSplitBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#1d4ed8',
+  },
+  tableActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 4,
+  },
+  tableActionHalfBtn: {
+    flex: 1,
+    marginBottom: 0,
+  },
+  kitchenSlipActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#f0fdfa',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#99f6e4',
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+  },
+  kitchenSlipActionBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#0f766e',
+  },
+  tablePlaceOrderBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#16a34a',
+    borderRadius: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+  },
+  tablePlaceOrderBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#ffffff',
+  },
+  splitOrderActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#eff6ff',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+    marginBottom: 4,
+  },
+  splitOrderActionBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#1d4ed8',
+  },
+  splitModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  splitModalSheet: {
+    backgroundColor: '#ffffff',
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    height: '80%',
+    flexDirection: 'column',
+  },
+  splitModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderColor: '#e2e8f0',
+    flexShrink: 0,
+  },
+  splitModalTitleWrap: {
+    flex: 1,
+  },
+  splitTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  splitModalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  splitModalSubtitle: {
+    fontSize: 13,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  splitModalScroll: {
+    flex: 1,
+    paddingHorizontal: 16,
+    minHeight: 0,
+  },
+  splitModalScrollInner: {
+    paddingVertical: 12,
+    paddingBottom: 16,
+  },
+  splitItemCard: {
+    backgroundColor: '#f8fafc',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 12,
+    marginBottom: 10,
+  },
+  splitItemTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+  },
+  splitItemInfo: {
+    flex: 1,
+    marginRight: 8,
+  },
+  splitItemTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#0f172a',
+  },
+  splitItemPrice: {
+    fontSize: 12,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  splitItemSubtotalWrap: {
+    alignItems: 'flex-end',
+  },
+  splitItemSubtotalLabel: {
+    fontSize: 11,
+    color: '#64748b',
+  },
+  splitItemSubtotalVal: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#1d4ed8',
+  },
+  splitItemCustoms: {
+    marginTop: 6,
+    paddingTop: 6,
+    borderTopWidth: 0.5,
+    borderColor: '#e2e8f0',
+  },
+  splitCustomText: {
+    fontSize: 11,
+    color: '#64748b',
+  },
+  splitItemBottom: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 0.5,
+    borderColor: '#e2e8f0',
+  },
+  splitRemainingText: {
+    fontSize: 12,
+    color: '#64748b',
+  },
+  splitRemainingBold: {
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  splitStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  splitStepperBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 6,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  splitStepperBtnDisabled: {
+    backgroundColor: '#f1f5f9',
+    borderColor: '#e2e8f0',
+  },
+  splitStepperQtyBox: {
+    minWidth: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  splitStepperQtyText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  splitModalFooter: {
+    backgroundColor: '#ffffff',
+    borderTopWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 16,
+    flexShrink: 0,
+  },
+  splitPaymentRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  splitPaymentLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  splitPaymentBtns: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  splitPaymentBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: '#f1f5f9',
+  },
+  splitPaymentBtnActive: {
+    backgroundColor: '#1d4ed8',
+  },
+  splitPaymentBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  splitPaymentBtnTextActive: {
+    color: '#ffffff',
+  },
+  splitSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  splitTaxCol: {
+    gap: 2,
+  },
+  splitTaxText: {
+    fontSize: 11,
+    color: '#64748b',
+  },
+  splitTotalCol: {
+    alignItems: 'flex-end',
+  },
+  splitTotalLabel: {
+    fontSize: 12,
+    color: '#64748b',
+  },
+  splitTotalVal: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#0f172a',
+  },
+  splitSubmitBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#1d4ed8',
+    paddingVertical: 12,
+    borderRadius: 10,
+  },
+  splitSubmitBtnDisabled: {
+    backgroundColor: '#94a3b8',
+  },
+  splitSubmitBtnText: {
+    color: '#ffffff',
+    fontSize: 15,
+    fontWeight: '700',
   },
 });

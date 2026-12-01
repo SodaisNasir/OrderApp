@@ -413,8 +413,12 @@ export const getBaseUrlAPI = async (data, dispatch, setLoader) => {
     const formdata = new FormData();
     formdata.append('company_email', data.email);
     formdata.append('password', data.password);
+    // formdata.append('type', data.type || 'admin');
+    // if (data.type === 'staff' && data.staffEmail) {
+    //   formdata.append('email', data.staffEmail);
+    // }
 
-    console.log('data.password======================>', data.email, data.password)
+    console.log('getBaseUrlAPI params =>', data.email, data.password, data.type, data.staffEmail);
 
     const response = await fetch('https://foodola.foodola.shop/Laravel/api/accounts', {
       method: 'POST',
@@ -426,19 +430,18 @@ export const getBaseUrlAPI = async (data, dispatch, setLoader) => {
 
     if (result?.success?.status === 200 && result?.success?.data?.base_url) {
 
-     
-
       const baseUrl = `${result.success.data.base_url}/Laravel/api/`;
       const PdfBaseUrl = `${result.success.data.base_url}`;
-
-
-     
 
       await AsyncStorage.setItem('baseUrl', baseUrl);
       await AsyncStorage.setItem('PdfBaseUrl', PdfBaseUrl);
       const AuthDetails = JSON.stringify(result.success.data);
       await AsyncStorage.setItem('AuthDetails', AuthDetails);
-  
+
+      // Save staff list if returned
+      if (result.success.data?.staff_list) {
+        await AsyncStorage.setItem('staffList', JSON.stringify(result.success.data.staff_list));
+      }
 
       dispatch({
         type: 'GETACCOUNT',
@@ -456,6 +459,32 @@ export const getBaseUrlAPI = async (data, dispatch, setLoader) => {
   } catch (error) {
     console.log('getBaseUrlAPI error:', error);
     throw error;
+  }
+};
+
+// Fetch all staff emails for a company
+export const getStaffList = async (companyEmail, password) => {
+  try {
+    const formdata = new FormData();
+    formdata.append('company_email', companyEmail);
+    formdata.append('password', password);
+    formdata.append('type', 'admin');
+
+    const response = await fetch('https://foodola.foodola.shop/Laravel/api/accounts', {
+      method: 'POST',
+      body: formdata,
+    });
+
+    const result = await response.json();
+    console.log('Staff list result:', JSON.stringify(result));
+
+    if (result?.success?.status === 200) {
+      return result?.success?.data?.staff_list || [];
+    }
+    return [];
+  } catch (error) {
+    console.log('getStaffList error:', error);
+    return [];
   }
 };
 
@@ -528,6 +557,78 @@ export const getOrders = (type, setLoader) => {
 
 
 
+
+export const changeOrderStatus = (status, orderId, setLoading, onSuccess) => {
+  return async (dispatch) => {
+    if (setLoading) {
+      setLoading(true);
+    }
+    try {
+      const myHeaders = new Headers();
+      myHeaders.append('Authorization', 'Bearer 9H$7sT#kP&5A@N*3L6X8Y2Z1W!V0UQJRB');
+
+      const formdata = new FormData();
+      formdata.append('order_id', orderId);
+      formdata.append('status', status);
+      formdata.append('action', status);
+
+      const requestOptions = {
+        method: 'POST',
+        headers: myHeaders,
+        body: formdata,
+        redirect: 'follow',
+      };
+      const pdfBaseUrl = await AsyncStorage.getItem('PdfBaseUrl');
+      const baseUrl = await AsyncStorage.getItem('baseUrl');
+      const originSource = pdfBaseUrl || baseUrl || '';
+      const originMatch = originSource.match(/^https?:\/\/[^/]+/i);
+      const domainUrl = originMatch
+        ? originMatch[0]
+        : originSource.replace(/\/+$/, '');
+      if (!domainUrl) {
+        throw new Error('Base URL not configured');
+      }
+      const response = await fetch(`${domainUrl}/API/POS/update_order_status.php`, requestOptions);
+      const rawText = await response.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch (e) {
+        data = {};
+      }
+
+      if (response.ok && !data?.error && data?.success !== false) {
+        dispatch(getOrders('delivered'));
+        dispatch(getOrders('neworder'));
+        dispatch(getOrders('pending'));
+        const label =
+          status === 'pending' || status === 'neworder'
+            ? 'Accepted (Pending)'
+            : status.charAt(0).toUpperCase() + status.slice(1);
+        Toast.show(`Order #${orderId} marked as ${label}`, Toast.SHORT);
+        if (onSuccess) {
+          onSuccess(data);
+        }
+      } else {
+        console.log('changeOrderStatus non-OK:', response.status, rawText);
+        const errMsg =
+          typeof data?.error === 'string'
+            ? data.error
+            : data?.error?.message ||
+              data?.message ||
+              `Something went wrong! (HTTP ${response.status})`;
+        Toast.show(errMsg, Toast.LONG);
+      }
+    } catch (error) {
+      console.log('changeOrderStatus ERROR ==>', error);
+      Toast.show(error?.message || 'Failed to update order status', Toast.SHORT);
+    } finally {
+      if (setLoading) {
+        setLoading(false);
+      }
+    }
+  };
+};
 
 export const updateOrderStatus = (status, orderId, print, setLoading, order) => {
 

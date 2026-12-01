@@ -1,9 +1,15 @@
-import React, { useEffect, useState } from 'react';
-import { SafeAreaView, StyleSheet, View, Text } from 'react-native';
+import React, { useState } from 'react';
+import {
+  StyleSheet,
+  View,
+  Text,
+  TouchableOpacity,
+  Alert,
+} from 'react-native';
 import { Colors } from '../../../important/Colors';
 import CustomTextInput from '../../Components/CustomInput';
 import { useForm } from 'react-hook-form';
-import { moderateScale, scale } from 'react-native-size-matters';
+import { moderateScale, scale, verticalScale } from 'react-native-size-matters';
 import CustomButton from '../../Components/CustomButton';
 import { useDispatch } from 'react-redux';
 import { getBaseUrlAPI, Login } from '../../Redux/Reducers/Actions';
@@ -12,39 +18,54 @@ const LoginScreen = () => {
 
   const dispatch = useDispatch();
 
+  const [loader, setLoader] = useState(false);
+  const [userType, setUserType] = useState('admin');
+  const [dropdownOpen, setDropdownOpen] = useState(false);
 
-  const [loader, setLoader] = useState(false)
-
-
-  const [baseReady, setBaseReady] = useState(false);
-
+  const typeOptions = [
+    { label: 'Admin', value: 'admin' },
+    { label: 'Staff', value: 'staff' },
+  ];
 
   const {
     control,
     handleSubmit,
+    watch,
     formState: { errors },
   } = useForm({
-    mode: 'all', defaultValues: {
+    mode: 'all',
+    defaultValues: {
       email: '',
-      password: ''
-    }
+      password: '',
+      staffEmail: '',
+    },
   });
 
-
-
+  const handleTypeSelect = (type) => {
+    setUserType(type);
+    setDropdownOpen(false);
+  };
 
   const handleLogin = async data => {
-
-    setLoader(true)
+    setLoader(true);
     try {
-      console.log('🔹 Fetching Base URL using:', data.email, data.password);
+      const loginData = {
+        ...data,
+        type: userType,
+        staffEmail: userType === 'staff' ? data.staffEmail : undefined,
+      };
 
-      const baseUrl = await getBaseUrlAPI(data, dispatch, setLoader);
+      console.log('🔹 Fetching Base URL using:', loginData);
+
+      const baseUrl = await getBaseUrlAPI(loginData, dispatch, setLoader);
 
       console.log('✅ Base URL ready:', baseUrl);
 
       if (baseUrl) {
-        dispatch(Login(data, setLoader));
+        const loginPayload = userType === 'staff'
+          ? { ...data, email: data.staffEmail }
+          : data;
+        dispatch(Login(loginPayload, setLoader));
       } else {
         Alert.alert('Error', 'Base URL not found. Please try again.');
         setLoader(false);
@@ -54,7 +75,6 @@ const LoginScreen = () => {
       Alert.alert('Error', 'Failed to connect. Please try again.');
       setLoader(false);
     }
-
   };
 
 
@@ -108,11 +128,11 @@ const LoginScreen = () => {
         <View style={styles.titleText}>
           <Text style={styles.title}>Login</Text>
         </View>
+
+        {/* Company Email */}
         <View style={styles.inputStyles}>
           <CustomTextInput
-            onFocus={() => {
-              setIndex(0);
-            }}
+            onFocus={() => setIndex(0)}
             control={control}
             keyboardType="email-address"
             name="email"
@@ -123,7 +143,7 @@ const LoginScreen = () => {
                 message: 'Email is not valid',
               },
             }}
-            placeholder="Email Address"
+            placeholder="Company Email Address"
           />
           {errors.email && (
             <Text style={{ color: Colors.buttongrad1 }}>
@@ -131,12 +151,12 @@ const LoginScreen = () => {
             </Text>
           )}
         </View>
+
+        {/* Password */}
         <View style={styles.inputStyles}>
           <CustomTextInput
             password
-            onFocus={() => {
-              setIndex(1);
-            }}
+            onFocus={() => setIndex(1)}
             control={control}
             name="password"
             rules={{
@@ -161,10 +181,74 @@ const LoginScreen = () => {
             </Text>
           )}
         </View>
+
+        
+        {/* <View style={styles.inputStyles}>
+          <Text style={styles.label}>Login As</Text>
+          <TouchableOpacity
+            style={styles.dropdown}
+            onPress={() => setDropdownOpen(!dropdownOpen)}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.dropdownText}>
+              {userType === 'admin' ? 'Admin' : 'Staff'}
+            </Text>
+            <Text style={styles.dropdownArrow}>{dropdownOpen ? '▲' : '▼'}</Text>
+          </TouchableOpacity>
+
+          {dropdownOpen && (
+            <View style={styles.dropdownList}>
+              {typeOptions.map(option => (
+                <TouchableOpacity
+                  key={option.value}
+                  style={[
+                    styles.dropdownItem,
+                    userType === option.value && styles.dropdownItemActive,
+                  ]}
+                  onPress={() => handleTypeSelect(option.value)}
+                >
+                  <Text
+                    style={[
+                      styles.dropdownItemText,
+                      userType === option.value && styles.dropdownItemTextActive,
+                    ]}
+                  >
+                    {option.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+        </View>
+
+       
+        {userType === 'staff' && (
+          <View style={styles.inputStyles}>
+            <CustomTextInput
+              onFocus={() => setIndex(2)}
+              control={control}
+              keyboardType="email-address"
+              name="staffEmail"
+              rules={{
+                required: '*Staff Email is required',
+                pattern: {
+                  value: /^\w+([.-]?\w+)@\w+([.-]?\w+)(\.\w{2,3})+$/,
+                  message: 'Staff Email is not valid',
+                },
+              }}
+              placeholder="Staff Email Address"
+            />
+            {errors.staffEmail && (
+              <Text style={{ color: Colors.buttongrad1 }}>
+                {errors.staffEmail.message}
+              </Text>
+            )}
+          </View>
+        )} */}
+
         <CustomButton
           onPress={handleSubmit(handleLogin)}
           loader={loader}
-          //  ButtonStyle={styles.MainContainer}
           title="Log In"
         />
       </View>
@@ -176,7 +260,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: Colors.primary,
-    // alignItems:"center",
     justifyContent: 'center',
   },
   titleText: {
@@ -184,7 +267,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginVertical: moderateScale(20),
   },
-  inputStyles: { marginBottom: scale(20) },
+  inputStyles: { marginBottom: scale(16) },
   card: {
     marginHorizontal: 20,
     backgroundColor: Colors.backgroundColor,
@@ -202,6 +285,65 @@ const styles = StyleSheet.create({
     color: Colors.iconBackground,
     fontSize: 20,
     fontFamily: 'OpenSans-Bold',
+  },
+  label: {
+    color: Colors.iconBackground,
+    fontSize: scale(12),
+    fontFamily: 'OpenSans-SemiBold',
+    marginBottom: verticalScale(4),
+    marginLeft: scale(2),
+  },
+  dropdown: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: scale(1),
+    borderColor: Colors.primaryOrg,
+    borderRadius: scale(10),
+    paddingHorizontal: moderateScale(15),
+    height: verticalScale(42),
+    backgroundColor: Colors.textColor,
+  },
+  dropdownText: {
+    color: Colors.textBlackColor,
+    fontSize: scale(14),
+    fontFamily: 'OpenSans-Regular',
+  },
+  dropdownArrow: {
+    color: Colors.iconBackground,
+    fontSize: scale(11),
+  },
+  dropdownList: {
+    borderWidth: scale(1),
+    borderColor: Colors.primaryOrg,
+    borderRadius: scale(8),
+    marginTop: verticalScale(4),
+    backgroundColor: Colors.textColor,
+    overflow: 'hidden',
+    zIndex: 999,
+  },
+  dropdownItem: {
+    paddingVertical: verticalScale(10),
+    paddingHorizontal: moderateScale(15),
+  },
+  dropdownItemActive: {
+    backgroundColor: Colors.primaryOrg + '33',
+  },
+  dropdownItemText: {
+    color: Colors.textBlackColor,
+    fontSize: scale(13),
+    fontFamily: 'OpenSans-Regular',
+  },
+  dropdownItemTextActive: {
+    color: Colors.primaryOrg,
+    fontFamily: 'OpenSans-SemiBold',
+  },
+  noStaffText: {
+    color: Colors.iconBackground,
+    fontSize: scale(13),
+    textAlign: 'center',
+    padding: moderateScale(12),
+    fontFamily: 'OpenSans-Regular',
   },
 });
 
