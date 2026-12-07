@@ -345,17 +345,25 @@ export const Login = (data, setLoader) => {
         if (data?.error?.status === 400) {
           alert(data?.error?.message);
         } else {
-          await AsyncStorage.setItem('user', JSON.stringify(data?.success?.user));
+          let userPayload = data?.success?.user;
+          if (userPayload && userPayload.branch_id == null) {
+            const authStr = await AsyncStorage.getItem('AuthDetails');
+            const authParsed = authStr ? JSON.parse(authStr) : null;
+            if (authParsed?.branch_id != null) {
+              userPayload = { ...userPayload, branch_id: authParsed.branch_id };
+            }
+          }
+          await AsyncStorage.setItem('user', JSON.stringify(userPayload));
 
           const loginAction = {
             type: 'LOGIN',
-            payload: data.success.user,
+            payload: userPayload,
           };
           dispatch(loginAction);
 
           if (data?.success?.user?.role_id === 2) {
             dispatch(getRiderDeliveries(data.success.user.id));
-          } else {
+          } else if (data?.success?.user?.role_id != 4) {
             dispatch(getOrders('delivered'));
             dispatch(getOrders('pending'));
             dispatch(getOrders('inprogress'));

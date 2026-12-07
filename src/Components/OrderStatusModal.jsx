@@ -12,11 +12,12 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import {scale, verticalScale} from 'react-native-size-matters';
 import {Colors} from '../../important/Colors';
 import {PoppinsFont} from '../Constants/fonts';
+import {useLanguage} from '../Localization/LanguageContext';
 
 const STATUS_OPTIONS = [
   {
     key: 'pending',
-    label: 'Accept',
+    labelKey: 'accept',
     icon: 'check-circle-outline',
     color: '#16A34A',
     bg: '#DCFCE7',
@@ -24,7 +25,7 @@ const STATUS_OPTIONS = [
   },
   {
     key: 'delivered',
-    label: 'Delivered',
+    labelKey: 'delivered',
     icon: 'truck-check-outline',
     color: Colors.primary,
     bg: '#DBEAFE',
@@ -32,7 +33,7 @@ const STATUS_OPTIONS = [
   },
   {
     key: 'canceled',
-    label: 'Canceled',
+    labelKey: 'canceled',
     icon: 'close-circle-outline',
     color: '#DC2626',
     bg: '#FEE2E2',
@@ -47,6 +48,7 @@ const OrderStatusModal = ({
   onSelectStatus,
   onClose,
 }) => {
+  const {t} = useLanguage();
   const currentStatus = String(order?.status || '').toLowerCase();
   const options = STATUS_OPTIONS.filter(
     opt => !currentStatus || opt.showFor.includes(currentStatus),
@@ -64,9 +66,9 @@ const OrderStatusModal = ({
             <View style={styles.card}>
               <View style={styles.header}>
                 <View>
-                  <Text style={styles.title}>Order Status</Text>
+                  <Text style={styles.title}>{t('orderStatus')}</Text>
                   <Text style={styles.subtitle}>
-                    Order #{order?.id}
+                    {t('orderNumber', {id: order?.id})}
                     {currentStatus ? ` (${currentStatus})` : ''}
                   </Text>
                 </View>
@@ -85,7 +87,7 @@ const OrderStatusModal = ({
               {loading ? (
                 <View style={styles.loaderBox}>
                   <ActivityIndicator size="large" color={Colors.primary} />
-                  <Text style={styles.loaderText}>Updating status...</Text>
+                  <Text style={styles.loaderText}>{t('updatingStatus')}</Text>
                 </View>
               ) : (
                 <View style={styles.optionsList}>
@@ -101,7 +103,7 @@ const OrderStatusModal = ({
                         color={opt.color}
                       />
                       <Text style={[styles.optionText, {color: opt.color}]}>
-                        {opt.label}
+                        {t(opt.labelKey)}
                       </Text>
                     </TouchableOpacity>
                   ))}

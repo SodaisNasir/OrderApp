@@ -16,12 +16,14 @@ import TextHeader from '../../Components/headers/TextHeader';
 import RNBluetoothClassic from 'react-native-bluetooth-classic';
 import CustomButton from '../../Components/CustomButton';
 import Toast from 'react-native-simple-toast';
-import MapWebViewModal from '../../Components/MapWebViewModal';
+import MapWebViewModal, { buildGoogleMapsDestination } from '../../Components/MapWebViewModal';
+import { useLanguage } from '../../Localization/LanguageContext';
 
 const h = Dimensions.get('screen').height
 const w = Dimensions.get('screen').width
 
 const CurrentDeliveryScreen = ({ navigation }) => {
+  const { t } = useLanguage();
   const dispatch = useDispatch();
   const user = useSelector((state) => state.auth?.userDetails);
   const [load, setLoad] = useState(false);
@@ -49,23 +51,15 @@ const CurrentDeliveryScreen = ({ navigation }) => {
   );
 
   const openInGoogleMaps = item => {
-    const addressParts = [
-      item?.Shipping_address_2,
-      item?.Shipping_city,
-      item?.Shipping_postal_code,
-    ]
-      .map(part => (part ? String(part).trim() : ''))
-      .filter(Boolean);
-    const fullAddress = addressParts.join(', ');
-    if (!fullAddress) {
-      Toast.show('Destination address not available', Toast.SHORT);
+    const dest = buildGoogleMapsDestination(item);
+    if (!dest) {
+      Toast.show(t('destinationNotAvailable'), Toast.SHORT);
       return;
     }
-    const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(fullAddress)}`;
     setMapModal({
       visible: true,
-      url,
-      address: fullAddress,
+      url: dest.url,
+      address: dest.fullAddress,
     });
   };
 
@@ -141,7 +135,7 @@ const CurrentDeliveryScreen = ({ navigation }) => {
 
   return (
     <Body>
-      <TextHeader title={'Current Orders'} />
+      <TextHeader title={t('currentOrders')} />
 
       {/* <CustomButton 
       onPress={checkBluetooth}
@@ -193,7 +187,7 @@ const CurrentDeliveryScreen = ({ navigation }) => {
                     color: 'black',
                     fontSize: 14,
                     marginTop: 15
-                  }}>No Current Delivery</Text>
+                  }}>{t('noCurrentDelivery')}</Text>
               </View>
             )
           }}

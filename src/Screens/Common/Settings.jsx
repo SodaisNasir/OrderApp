@@ -12,12 +12,11 @@ import {
 } from '../../Redux/Reducers/Actions';
 import TextHeader from '../../Components/headers/TextHeader';
 import RowSkeleton from '../../Components/Skeletons/RowSkeleton';
-
-
-
-
+import LanguageSwitcher from '../../Components/LanguageSwitcher';
+import { useLanguage } from '../../Localization/LanguageContext';
 
 const SettingsScreen = ({ navigation }) => {
+  const { t } = useLanguage();
 
   const [departments, setDepartments] = useState([]);
   const [selectedDepartments, setselectedDepartments] = useState([]);
@@ -81,9 +80,9 @@ const SettingsScreen = ({ navigation }) => {
 
   return (
     <View style={styles.container}>
-      <TextHeader title={'Settings'} />
+      <TextHeader title={t('settings')} />
       <View style={styles.DepartmentContainer}>
-        <Text style={styles.DepartmentTittle}>Select Departments</Text>
+        <Text style={styles.DepartmentTittle}>{t('selectDepartments')}</Text>
         {
           loader ?
             <>
@@ -109,20 +108,23 @@ const SettingsScreen = ({ navigation }) => {
         !loader &&
         <View style={styles.settings}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Text style={styles.DepartmentTittle}>Auto Print Kitchen Slip</Text>
-            <TouchableOpacity onPress={() => toggleKitchenSlip(!kitchenSlip)} style={{ backgroundColor: kitchenSlip ? 'lightgreen' : "#FA6E6E", borderRadius: 5, marginRight: 15, marginVertical: 5 }}><Text style={[styles.DepartmentTittle]}>{kitchenSlip ? "Turned On" : "Turned Off"}</Text></TouchableOpacity>
+            <Text style={styles.DepartmentTittle}>{t('autoPrintKitchenSlip')}</Text>
+            <TouchableOpacity onPress={() => toggleKitchenSlip(!kitchenSlip)} style={{ backgroundColor: kitchenSlip ? 'lightgreen' : "#FA6E6E", borderRadius: 5, marginRight: 15, marginVertical: 5 }}><Text style={[styles.DepartmentTittle]}>{kitchenSlip ? t('turnedOn') : t('turnedOff')}</Text></TouchableOpacity>
           </View>
         </View>
       }
+      <View style={[styles.settings, { paddingHorizontal: 12, paddingVertical: 6 }]}>
+        <LanguageSwitcher variant="card" />
+      </View>
       <TouchableOpacity onPress={() => navigation.navigate('Inventory')} style={styles.settings}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Text style={styles.DepartmentTittle}>Pick Stock</Text>
+          <Text style={styles.DepartmentTittle}>{t('pickStock')}</Text>
         </View>
       </TouchableOpacity>
 
       <TouchableOpacity onPress={() => navigation.navigate('Numpad')} style={styles.settings}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Text style={styles.DepartmentTittle}>Numpad</Text>
+          <Text style={styles.DepartmentTittle}>{t('posNumpad')}</Text>
         </View>
       </TouchableOpacity>
 
@@ -132,7 +134,7 @@ const SettingsScreen = ({ navigation }) => {
 
 
       <CustomButton
-        title='Logout'
+        title={t('logout')}
         onPress={handleLogOut}
       />
     </View>

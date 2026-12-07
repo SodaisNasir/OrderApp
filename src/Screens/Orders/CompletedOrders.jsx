@@ -10,8 +10,10 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import RowSkeleton from '../../Components/Skeletons/RowSkeleton';
 import TextHeader from '../../Components/headers/TextHeader';
 import Body from '../../Components/body/Body';
+import { useLanguage } from '../../Localization/LanguageContext';
 
 const CompletedOrdersScreen = ({ navigation }) => {
+  const { t } = useLanguage();
   const dispatch = useDispatch();
 
   const user = useSelector(state => state.auth?.userDetails);
@@ -33,7 +35,7 @@ const CompletedOrdersScreen = ({ navigation }) => {
   );
   return (
     <Body>
-      <TextHeader title={'Completed Orders'} />
+      <TextHeader title={t('completedOrders')} />
       {
         loader ?
           <View style={{ flex: 1, }}>
@@ -73,7 +75,7 @@ const CompletedOrdersScreen = ({ navigation }) => {
                     marginTop: 15,
                     fontSize: 18,
                   }}>
-                  No Completed Orders
+                  {t('completedOrders')}
                 </Text>
               </View>
             }

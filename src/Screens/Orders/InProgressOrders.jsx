@@ -8,8 +8,10 @@ import {useFocusEffect} from '@react-navigation/native';
 import {useDispatch, useSelector} from 'react-redux';
 import {changeOrderStatus, getOrders} from '../../Redux/Reducers/Actions';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import {useLanguage} from '../../Localization/LanguageContext';
 
 const InProgressOrdersScreen = ({navigation}) => {
+  const {t} = useLanguage();
   const dispatch = useDispatch();
 
   const user = useSelector(state => state.auth?.userDetails);
@@ -80,7 +82,7 @@ const InProgressOrdersScreen = ({navigation}) => {
                 marginTop: 15,
                 fontSize: 18,
               }}>
-              No Pending Order
+              {t('noPendingOrder')}
             </Text>
           </View>
         }

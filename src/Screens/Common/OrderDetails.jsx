@@ -34,9 +34,11 @@ import Toast from 'react-native-simple-toast';
 import RNBluetoothClassic from 'react-native-bluetooth-classic';
 import BluetoothModal from '../../Components/Modal/BluetoothModal';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import MapWebViewModal from '../../Components/MapWebViewModal';
+import MapWebViewModal, { buildGoogleMapsDestination } from '../../Components/MapWebViewModal';
+import { useLanguage } from '../../Localization/LanguageContext';
 
 const OrderDetailsScreen = ({ navigation, route }) => {
+  const { t } = useLanguage();
   const [loading, setLoading] = useState(false);
   const [loading2, setLoading2] = useState(false);
   const [time, setTime] = useState(30);
@@ -479,23 +481,15 @@ const OrderDetailsScreen = ({ navigation, route }) => {
   };
 
   const openInGoogleMaps = () => {
-    const addressParts = [
-      order?.Shipping_address_2,
-      order?.Shipping_city,
-      order?.Shipping_postal_code,
-    ]
-      .map(part => (part ? String(part).trim() : ''))
-      .filter(Boolean);
-    const fullAddress = addressParts.join(', ');
-    if (!fullAddress) {
+    const dest = buildGoogleMapsDestination(order);
+    if (!dest) {
       return;
     }
 
-    const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(fullAddress)}`;
     setMapModal({
       visible: true,
-      url,
-      address: fullAddress,
+      url: dest.url,
+      address: dest.fullAddress,
     });
   };
 
@@ -743,20 +737,32 @@ const OrderDetailsScreen = ({ navigation, route }) => {
               color={Colors.primary}
             />
             <Text style={styles.sectionTitle}>
-              {isPickup ? 'Customer Details' : 'Delivery Destination'}
+              {isPickup ? t('customerDetails') : t('deliveryDestination')}
             </Text>
+            {!!customerPhone && (
+              <TouchableOpacity
+                onPress={() =>
+                  Linking.openURL(
+                    `tel:${String(customerPhone).trim().replace(/\s+/g, '')}`,
+                  )
+                }
+                style={[styles.mapChip, { backgroundColor: '#16A34A', marginRight: !isPickup ? scale(6) : 0 }]}>
+                <Ionicons name="call-outline" size={scale(12)} color="#fff" />
+                <Text style={styles.mapChipText}>{t('call')}</Text>
+              </TouchableOpacity>
+            )}
             {!isPickup && (
               <TouchableOpacity
                 onPress={openInGoogleMaps}
                 style={styles.mapChip}>
                 <Ionicons name="navigate-outline" size={scale(12)} color="#fff" />
-                <Text style={styles.mapChipText}>Map</Text>
+                <Text style={styles.mapChipText}>{t('map')}</Text>
               </TouchableOpacity>
             )}
           </View>
 
           <View style={styles.detailRow}>
-            <Text style={styles.detailKey}>Customer</Text>
+            <Text style={styles.detailKey}>{t('customer')}</Text>
             <Text style={styles.detailVal}>{customerName}</Text>
           </View>
 
@@ -764,7 +770,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
             <TouchableOpacity
               onPress={() => Linking.openURL(`tel:${customerPhone}`)}
               style={styles.detailRow}>
-              <Text style={styles.detailKey}>Phone</Text>
+              <Text style={styles.detailKey}>{t('phone')}</Text>
               <Text style={[styles.detailVal, { color: Colors.textBlue }]}>
                 {customerPhone}
               </Text>
@@ -773,7 +779,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
 
           {!!order?.user_email && (
             <View style={styles.detailRow}>
-              <Text style={styles.detailKey}>Email</Text>
+              <Text style={styles.detailKey}>{t('email')}</Text>
               <Text style={styles.detailVal}>{order.user_email}</Text>
             </View>
           )}
@@ -782,7 +788,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
             <>
               {!!order?.Shipping_address_2 && (
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailKey}>Street</Text>
+                  <Text style={styles.detailKey}>{t('street')}</Text>
                   <Text style={styles.detailVal}>
                     {order.Shipping_address_2}
                   </Text>
@@ -790,13 +796,13 @@ const OrderDetailsScreen = ({ navigation, route }) => {
               )}
               {!!order?.Shipping_city && (
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailKey}>House / City</Text>
+                  <Text style={styles.detailKey}>{t('houseCity')}</Text>
                   <Text style={styles.detailVal}>{order.Shipping_city}</Text>
                 </View>
               )}
               {!!order?.Shipping_postal_code && (
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailKey}>Postal / Area</Text>
+                  <Text style={styles.detailKey}>{t('postalArea')}</Text>
                   <Text style={styles.detailVal}>
                     {order.Shipping_postal_code}
                   </Text>
@@ -804,13 +810,13 @@ const OrderDetailsScreen = ({ navigation, route }) => {
               )}
               {!!order?.Shipping_area && (
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailKey}>Door Bell</Text>
+                  <Text style={styles.detailKey}>{t('doorBell')}</Text>
                   <Text style={styles.detailVal}>{order.Shipping_area}</Text>
                 </View>
               )}
               {!!order?.Shipping_state && (
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailKey}>Address Info</Text>
+                  <Text style={styles.detailKey}>{t('addressInfo')}</Text>
                   <Text style={styles.detailVal}>{order.Shipping_state}</Text>
                 </View>
               )}
@@ -1123,7 +1129,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
             onPress={() => handleKitchenConfirm('delivered')}
             style={[styles.actionBtn, { backgroundColor: '#22C55E' }]}>
             {!loading2 ? (
-              <Text style={styles.actionBtnText}>Confirm</Text>
+              <Text style={styles.actionBtnText}>{t('confirm')}</Text>
             ) : (
               <ActivityIndicator size={'small'} color={Colors.white} />
             )}
@@ -1134,7 +1140,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
             onPress={() => printReceipt('delivered')}
             style={[styles.actionBtn, { backgroundColor: Colors.primary }]}>
             {!loading2 ? (
-              <Text style={styles.actionBtnText}>Reprint</Text>
+              <Text style={styles.actionBtnText}>{t('reprint')}</Text>
             ) : (
               <ActivityIndicator size={'small'} color={Colors.white} />
             )}
@@ -1144,7 +1150,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
             disabled={loading2}
             onPress={() => setStatusModalVisible(true)}
             style={[styles.actionBtn, { backgroundColor: '#F59E0B' }]}>
-            <Text style={styles.actionBtnText}>Status</Text>
+            <Text style={styles.actionBtnText}>{t('status')}</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -1153,7 +1159,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
       {accountType == 'kitchen' && order.status == 'neworder' && (
         <View style={styles.newOrderFooter}>
           <Text style={styles.prepLabel}>
-            Time To Deliver / Prepare (Minutes)
+            {t('timeToDeliverPrepare')}
           </Text>
           <View style={styles.prepStepper}>
             <TouchableOpacity style={styles.stepBtn} onPress={decrement}>
@@ -1172,7 +1178,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
               onPress={!loading ? () => onConfirm('neworder') : () => null}
               style={[styles.actionBtn, { backgroundColor: '#22C55E' }]}>
               {!loading ? (
-                <Text style={styles.actionBtnText}>Confirm</Text>
+                <Text style={styles.actionBtnText}>{t('confirm')}</Text>
               ) : (
                 <ActivityIndicator size={'small'} color={Colors.white} />
               )}
@@ -1181,7 +1187,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
               onPress={!loading2 ? () => onConfirm('canceled') : () => null}
               style={[styles.actionBtn, { backgroundColor: '#EF4444' }]}>
               {!loading2 ? (
-                <Text style={styles.actionBtnText}>Cancel</Text>
+                <Text style={styles.actionBtnText}>{t('cancel')}</Text>
               ) : (
                 <ActivityIndicator size={'small'} color={Colors.white} />
               )}
@@ -1196,7 +1202,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
           <TouchableOpacity
             onPress={openInGoogleMaps}
             style={[styles.actionBtn, { backgroundColor: Colors.primary }]}>
-            <Text style={styles.actionBtnText}>GoTo Map</Text>
+            <Text style={styles.actionBtnText}>{t('goToMap')}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -1204,7 +1210,7 @@ const OrderDetailsScreen = ({ navigation, route }) => {
             onPress={() => handleRiderConfirm('delivered')}
             style={[styles.actionBtn, { backgroundColor: '#22C55E' }]}>
             {!loading2 ? (
-              <Text style={styles.actionBtnText}>Confirm</Text>
+              <Text style={styles.actionBtnText}>{t('confirm')}</Text>
             ) : (
               <ActivityIndicator size={'small'} color={Colors.white} />
             )}

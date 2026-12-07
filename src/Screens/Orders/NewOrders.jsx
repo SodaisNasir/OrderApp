@@ -1,6 +1,7 @@
 import { useFocusEffect } from '@react-navigation/native';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  DeviceEventEmitter,
   FlatList,
   PermissionsAndroid,
   Platform,
@@ -34,6 +35,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Sound from 'react-native-sound';
 import { PoppinsFont } from '../../Constants/fonts';
 import { BluetoothEscposPrinter } from 'react-native-thermal-receipt-printer';
+import { useLanguage } from '../../Localization/LanguageContext';
 
 // await BluetoothEscposPrinter.printText(receiptText, {
 //   encoding: 'GBK',
@@ -44,6 +46,7 @@ import { BluetoothEscposPrinter } from 'react-native-thermal-receipt-printer';
 // });
 
 const NewOrdersScreen = ({ navigation }) => {
+  const { t } = useLanguage();
   const dispatch = useDispatch();
   const [loading, setLoading] = useState(false);
   const [loading2, setLoading2] = useState(false);
@@ -161,6 +164,7 @@ const NewOrdersScreen = ({ navigation }) => {
         onEvent: event => {
           console.log('Ye Chal Raha ha');
           console.log(`Got channel event: ${event.data}`);
+          DeviceEventEmitter.emit('POS_TABLE_SOCKET_EVENT', event);
           if (event.eventName === 'new_order') {
             dispatch(getOrders('neworder'));
             Playbell();
@@ -1045,7 +1049,7 @@ const NewOrdersScreen = ({ navigation }) => {
             color="#fff"
           />
           <Text style={styles.pusherStatusText}>
-            {pusherConnected ? 'Connected' : 'Disconnected'}
+            {pusherConnected ? t('connected') : t('disconnected')}
           </Text>
         </TouchableOpacity>
       </View>
@@ -1089,7 +1093,7 @@ const NewOrdersScreen = ({ navigation }) => {
                 marginTop: 15,
                 fontSize: 18,
               }}>
-              No Order found
+              {t('noOrderFound')}
             </Text>
           </View>
         }
@@ -1108,10 +1112,10 @@ const NewOrdersScreen = ({ navigation }) => {
                 { color: isPrintingEnabled ? Colors.lightprimary : Colors.white },
               ]}>
               {!selectedMac
-                ? 'No Printer Selected'
+                ? t('noPrinterSelected')
                 : isPrintingEnabled
-                  ? 'Auto Print Enabled'
-                  : 'Auto Print Disabled'}
+                  ? t('autoPrintEnabled')
+                  : t('autoPrintDisabled')}
             </Text>
             <Feather
               name="printer"
@@ -1125,7 +1129,7 @@ const NewOrdersScreen = ({ navigation }) => {
             onPress={() => OpenModalForPrinter()}
             style={styles.printerActionBtn}>
             <Text numberOfLines={1} style={styles.printerBtnText}>
-              {selectedMac ? selectedMac?.name : 'Select Printer'}
+              {selectedMac ? selectedMac?.name : t('selectPrinter')}
             </Text>
             <Feather name="printer" size={16} color={Colors.white} />
           </TouchableOpacity>
@@ -1133,7 +1137,7 @@ const NewOrdersScreen = ({ navigation }) => {
 
         <View style={styles.timeRow}>
           <Text style={styles.timeLabel}>
-            Time To Deliver / Prepare (Minutes)
+            {t('timeToDeliverPrepare')}
           </Text>
           <View style={styles.counterRow}>
             <TouchableOpacity style={styles.counterBtn} onPress={decrement}>

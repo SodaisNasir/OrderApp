@@ -19,6 +19,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getOrders, getRiderDeliveries } from './src/Redux/Reducers/Actions';
 import SplashScreen from 'react-native-splash-screen';
 import { NavigationContainer } from '@react-navigation/native';
+import { LanguageProvider } from './src/Localization/LanguageContext';
 
 
 function App() {
@@ -148,7 +149,7 @@ function App() {
 
       if (user.role_id === 2) {
         dispatch(getRiderDeliveries(user.id));
-      } else {
+      } else if (user.role_id != 4) {
         dispatch(getOrders('delivered'));
         dispatch(getOrders('neworder'));
         dispatch(getOrders('pending'));
@@ -157,11 +158,13 @@ function App() {
   };
 
   return (
-    <SafeAreaView style={{ flex: 1 }}>
-      <NavigationContainer>
-        <Navigator />
-      </NavigationContainer>
-    </SafeAreaView>
+    <LanguageProvider>
+      <SafeAreaView style={{ flex: 1 }}>
+        <NavigationContainer>
+          <Navigator />
+        </NavigationContainer>
+      </SafeAreaView>
+    </LanguageProvider>
   );
 }
 

@@ -24,16 +24,19 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import Toast from 'react-native-simple-toast';
 import {getRiderOrders} from '../../Redux/Reducers/Actions';
 import RiderAnalytics from './RiderAnalytics';
+import {useLanguage} from '../../Localization/LanguageContext';
 
 // ─── Tab constants ────────────────────────────────────────────────────────────
 const TABS = [
-  {key: 'analytics', label: 'Analytics', icon: 'chart-bar'},
-  {key: 'scanner', label: 'Scanner', icon: 'qrcode-scan'},
+  {key: 'analytics', labelKey: 'analytics', icon: 'chart-bar'},
+  {key: 'scanner', labelKey: 'scanner', icon: 'qrcode-scan'},
 ];
 
 const RiderDashBoard = ({navigation}) => {
+  const {t} = useLanguage();
   const dispatch = useDispatch();
   const user = useSelector(state => state.auth?.userDetails);
+  const reduxAccount = useSelector(state => state.auth?.GetAccountBaseUrl);
 
   // Default tab is Analytics
   const [activeTab, setActiveTab] = useState('analytics');
@@ -109,17 +112,53 @@ const RiderDashBoard = ({navigation}) => {
     }
 
     setScanEnabled(false);
-    const parsedId = /^\d+$/.test(scannedCode)
-      ? Number(scannedCode)
-      : scannedCode;
+
+    let extractedCode = scannedCode;
+    let qrBranchId = null;
+    try {
+      const parsedQr = JSON.parse(scannedCode);
+      if (parsedQr && typeof parsedQr === 'object') {
+        extractedCode = String(
+          parsedQr.order_id ?? parsedQr.id ?? scannedCode,
+        ).trim();
+        qrBranchId = parsedQr.branch_id ?? null;
+      }
+    } catch (_e) {
+      // Plain order ID string
+    }
+
+    const riderBranchId = reduxAccount?.branch_id ?? user?.branch_id ?? null;
+    if (
+      qrBranchId !== null &&
+      qrBranchId !== undefined &&
+      riderBranchId !== null &&
+      riderBranchId !== undefined &&
+      String(qrBranchId) !== String(riderBranchId)
+    ) {
+      Alert.alert(
+        t('orderCouldNotBeAdded'),
+        `Order #${extractedCode} belongs to branch ${qrBranchId}, not your branch (${riderBranchId}).`,
+      );
+      if (scanCooldownRef.current) {
+        clearTimeout(scanCooldownRef.current);
+      }
+      scanCooldownRef.current = setTimeout(() => {
+        setScanEnabled(true);
+      }, 1200);
+      return;
+    }
+
+    const parsedId = /^\d+$/.test(extractedCode)
+      ? Number(extractedCode)
+      : extractedCode;
 
     setScannedOrders(prev => {
       if (prev.includes(parsedId)) {
-        Toast.show(`Order #${parsedId} already scanned`, Toast.SHORT);
+        Toast.show(t('orderAlreadyScanned', {id: parsedId}), Toast.SHORT);
         return prev;
       }
       Toast.show(
-        `Order #${parsedId} added (${prev.length + 1})`,
+        t('orderAddedCount', {id: parsedId, count: prev.length + 1}),
         Toast.SHORT,
       );
       return [...prev, parsedId];
@@ -151,6 +190,15 @@ const RiderDashBoard = ({navigation}) => {
         'Bearer 9H$7sT#kP&5A@N*3L6X8Y2Z1W!V0UQJRB',
       );
 
+      let resolvedBranchId = reduxAccount?.branch_id ?? user?.branch_id ?? null;
+      if (resolvedBranchId === null || resolvedBranchId === undefined) {
+        const authStr = await AsyncStorage.getItem('AuthDetails');
+        const authParsed = authStr ? JSON.parse(authStr) : null;
+        if (authParsed?.branch_id !== null && authParsed?.branch_id !== undefined) {
+          resolvedBranchId = authParsed.branch_id;
+        }
+      }
+
       const formdata = new FormData();
       formdata.append('order_ids', JSON.stringify(scannedOrders));
 
@@ -162,18 +210,27 @@ const RiderDashBoard = ({navigation}) => {
       };
 
       const baseUrl = await AsyncStorage.getItem('baseUrl');
-      const url = `${baseUrl}store-rider-order/${user.id}`;
-      console.log('Submitting rider orders:', url, JSON.stringify(scannedOrders));
+      const hasBranchId =
+        resolvedBranchId !== null &&
+        resolvedBranchId !== undefined &&
+        resolvedBranchId !== '';
+      const url = hasBranchId
+        ? `${baseUrl}store-rider-order/${user.id}/${resolvedBranchId}`
+        : `${baseUrl}store-rider-order/${user.id}`;
+      console.log(
+        'Submitting rider orders => url:',
+        url,
+        'order_ids:',
+        JSON.stringify(scannedOrders),
+        'branch_id:',
+        resolvedBranchId,
+      );
 
       const response = await fetch(url, requestOptions);
       const responseData = await response.json();
 
-      if (responseData?.error || !response.ok) {
-        const errObj = responseData?.error;
-        const failedOrders = Array.isArray(errObj?.failed_orders)
-          ? errObj.failed_orders
-          : [];
-        const failedReasons = failedOrders
+      const formatFailedReasons = failedList =>
+        (Array.isArray(failedList) ? failedList : [])
           .map(
             f =>
               f?.reason ||
@@ -182,6 +239,13 @@ const RiderDashBoard = ({navigation}) => {
                 : null),
           )
           .filter(Boolean);
+
+      if (responseData?.error || !response.ok) {
+        const errObj = responseData?.error;
+        const failedOrders = Array.isArray(errObj?.failed_orders)
+          ? errObj.failed_orders
+          : [];
+        const failedReasons = formatFailedReasons(failedOrders);
 
         const errMsg =
           failedReasons.length > 0
@@ -201,16 +265,34 @@ const RiderDashBoard = ({navigation}) => {
           );
         }
 
-        Alert.alert('Order Could Not Be Added', errMsg);
+        Alert.alert(t('orderCouldNotBeAdded'), errMsg);
         console.log('store-rider-order error:', responseData);
       } else {
-        const successMsg =
-          responseData?.success?.message ||
-          'Rider assigned and order status updated to Shipped successfully';
+        const successObj = responseData?.success;
+        const successMsg = successObj?.message || t('riderAssignedSuccess');
+        const partialFailed = Array.isArray(successObj?.failed_orders)
+          ? successObj.failed_orders
+          : [];
+        const partialReasons = formatFailedReasons(partialFailed);
+
         Toast.show(successMsg, Toast.LONG);
         setScannedOrders([]);
         dispatch(getRiderOrders('shipped', user?.id, () => {}));
-        navigation.navigate('All RiderDeliver');
+
+        if (partialReasons.length > 0) {
+          Alert.alert(
+            t('orderCouldNotBeAdded'),
+            partialReasons.join('\n\n'),
+            [
+              {
+                text: t('ok'),
+                onPress: () => navigation.navigate('All RiderDeliver'),
+              },
+            ],
+          );
+        } else {
+          navigation.navigate('All RiderDeliver');
+        }
       }
     } catch (error) {
       alert(error?.message || String(error));
@@ -224,7 +306,7 @@ const RiderDashBoard = ({navigation}) => {
 
   return (
     <Body>
-      <TextHeader title={'Dashboard'} />
+      <TextHeader title={t('dashboard')} />
 
       {/* ── Top Tab Bar ── */}
       <View style={styles.tabBar}>
@@ -244,7 +326,7 @@ const RiderDashBoard = ({navigation}) => {
                 styles.tabText,
                 activeTab === tab.key && styles.tabTextActive,
               ]}>
-              {tab.label}
+              {t(tab.labelKey)}
             </Text>
           </TouchableOpacity>
         ))}
@@ -276,20 +358,20 @@ const RiderDashBoard = ({navigation}) => {
             )}
           </View>
           <Text style={styles.scanHint}>
-            Point camera at QR codes to scan multiple orders
+            {t('scanHintMultiple')}
           </Text>
 
           {/* ── Scanned Orders List & Submit ── */}
           <View style={styles.scannedSection}>
             <View style={styles.scannedHeader}>
               <Text style={styles.scannedTitle}>
-                Scanned Orders ({scannedOrders.length})
+                {t('scannedOrdersCount', {count: scannedOrders.length})}
               </Text>
               {scannedOrders.length > 0 && (
                 <TouchableOpacity
                   onPress={() => setScannedOrders([])}
                   disabled={submitting}>
-                  <Text style={styles.clearText}>Clear All</Text>
+                  <Text style={styles.clearText}>{t('clearAll')}</Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -306,7 +388,7 @@ const RiderDashBoard = ({navigation}) => {
                       size={scale(14)}
                       color={Colors.primary}
                     />
-                    <Text style={styles.orderChipText}>Order #{id}</Text>
+                    <Text style={styles.orderChipText}>{t('orderNumber', {id})}</Text>
                     <TouchableOpacity
                       onPress={() => removeScannedOrder(id)}
                       disabled={submitting}
@@ -322,7 +404,7 @@ const RiderDashBoard = ({navigation}) => {
               </ScrollView>
             ) : (
               <Text style={styles.emptyScannedText}>
-                No orders scanned yet. Scan one or more orders to collect them.
+                {t('noOrdersScannedYet')}
               </Text>
             )}
 
@@ -345,7 +427,7 @@ const RiderDashBoard = ({navigation}) => {
                     color={Colors.white}
                   />
                   <Text style={styles.submitBtnText}>
-                    Start Delivery ({scannedOrders.length})
+                    {t('startDeliveryCount', {count: scannedOrders.length})}
                   </Text>
                 </>
               )}
@@ -359,7 +441,7 @@ const RiderDashBoard = ({navigation}) => {
         <View style={styles.loaderOverlay}>
           <View style={styles.loaderCard}>
             <ActivityIndicator size="large" color={Colors.primary} />
-            <Text style={styles.loaderText}>Updating order status...</Text>
+            <Text style={styles.loaderText}>{t('updatingOrderStatus')}</Text>
           </View>
         </View>
       </Modal>

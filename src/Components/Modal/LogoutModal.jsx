@@ -9,9 +9,11 @@ import {
 import { useDispatch } from 'react-redux';
 import { Colors } from '../../../important/Colors';
 import NewButton from '../NewButton';
+import LanguageSwitcher from '../LanguageSwitcher';
+import { useLanguage } from '../../Localization/LanguageContext';
 
 const LogoutModal = ({modalVisible, setModalVisible}) => {
-
+  const { t } = useLanguage();
   const dispatch = useDispatch();
   const [loader, setLoader] = useState(false);
 
@@ -48,8 +50,9 @@ const LogoutModal = ({modalVisible, setModalVisible}) => {
       {/* <StatusBar backgroundColor={'rgba(0, 0, 0, 0.5)'} /> */}
       <View style={styles.modalOverlay}>
         <View style={styles.modalView}>
+              <LanguageSwitcher variant="card" style={{ marginBottom: 8 }} />
               <NewButton
-                name="Logout"
+                name={t('logout')}
                 txtColor="#fff"
                 bgColor={Colors.primary}
                 buttonCancell={buttonCancell}
@@ -59,7 +62,7 @@ const LogoutModal = ({modalVisible, setModalVisible}) => {
 
               <NewButton
                 onpress={setModalVisible}
-                name="Cancel"
+                name={t('cancel')}
                 txtColor={Colors.primary}
                 buttonCancell={buttonCancell}
               />

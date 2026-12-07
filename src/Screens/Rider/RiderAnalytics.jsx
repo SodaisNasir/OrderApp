@@ -15,11 +15,12 @@ import {Colors} from '../../../important/Colors';
 import {scale, verticalScale} from 'react-native-size-matters';
 import {PoppinsFont} from '../../Constants/fonts';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import {useLanguage} from '../../Localization/LanguageContext';
 
 const PERIODS = [
-  {label: 'Today', key: 'today'},
-  {label: '7 Days', key: '7_days'},
-  {label: '30 Days', key: '30_days'},
+  {labelKey: 'today', key: 'today'},
+  {labelKey: 'sevenDays', key: '7_days'},
+  {labelKey: 'thirtyDays', key: '30_days'},
 ];
 
 const StatCard = ({icon, iconColor, bgColor, label, value}) => (
@@ -35,6 +36,7 @@ const StatCard = ({icon, iconColor, bgColor, label, value}) => (
 );
 
 const RiderAnalytics = () => {
+  const {t} = useLanguage();
   const user = useSelector(state => state.auth?.userDetails);
   const [activePeriod, setActivePeriod] = useState('today');
   const [loading, setLoading] = useState(false);
@@ -134,7 +136,7 @@ const RiderAnalytics = () => {
                 styles.pillText,
                 activePeriod === p.key && styles.pillTextActive,
               ]}>
-              {p.label}
+              {t(p.labelKey)}
             </Text>
           </TouchableOpacity>
         ))}
@@ -149,9 +151,9 @@ const RiderAnalytics = () => {
           style={{marginBottom: 4}}
         />
         <Text style={styles.bannerTitle}>
-          {PERIODS.find(p => p.key === activePeriod)?.label} Overview
+          {t(PERIODS.find(p => p.key === activePeriod)?.labelKey || 'today')} {t('overview')}
         </Text>
-        <Text style={styles.bannerSub}>Rider Performance Summary</Text>
+        <Text style={styles.bannerSub}>{t('riderPerformanceSummary')}</Text>
       </View>
 
       {loading ? (
@@ -165,35 +167,35 @@ const RiderAnalytics = () => {
             icon="package-variant"
             iconColor="#F7A000"
             bgColor="#FFF4E0"
-            label="Number of Orders"
+            label={t('numberOfOrders')}
             value={totalOrders.toLocaleString()}
           />
           <StatCard
             icon="check-decagram"
             iconColor="#2FB071"
             bgColor="#E6F9EF"
-            label="Total Orders Delivered"
+            label={t('totalOrdersDelivered')}
             value={deliveredOrders.toLocaleString()}
           />
           <StatCard
             icon="cash-multiple"
             iconColor="#255E8C"
             bgColor="#E3EEF7"
-            label="Total Amount Collected (Cash)"
+            label={t('totalAmountCollectedCash')}
             value={`€${stats.total_amount_collected.toFixed(2)}`}
           />
           <StatCard
             icon="truck-delivery-outline"
             iconColor="#C92A2A"
             bgColor="#FDEAEA"
-            label="Current Pending Orders"
+            label={t('currentPendingOrders')}
             value={stats.current_pending_orders.toLocaleString()}
           />
 
           {/* ── Completion rate bar ── */}
           <View style={styles.rateCard}>
             <View style={styles.rateHeader}>
-              <Text style={styles.rateTitle}>Completion Rate</Text>
+              <Text style={styles.rateTitle}>{t('completionRate')}</Text>
               <Text style={styles.ratePct}>{completionPct}%</Text>
             </View>
             <View style={styles.barBg}>
@@ -201,10 +203,10 @@ const RiderAnalytics = () => {
             </View>
             <View style={styles.rateFooter}>
               <Text style={styles.rateFooterText}>
-                {deliveredOrders} delivered
+                {deliveredOrders} {t('deliveredLower')}
               </Text>
               <Text style={styles.rateFooterText}>
-                {remainingOrders} remaining
+                {remainingOrders} {t('remainingLower')}
               </Text>
             </View>
           </View>

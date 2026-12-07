@@ -15,12 +15,16 @@ import {
   KeyboardAvoidingView,
   Platform,
   Keyboard,
+  DeviceEventEmitter,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSelector } from 'react-redux';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import ThermalPrinter from 'react-native-thermal-printer';
+import { Pusher } from '@pusher/pusher-websocket-react-native';
 import { Colors } from '../../../important/Colors';
+import { useLanguage } from '../../Localization/LanguageContext';
+import LogoutModal from '../../Components/Modal/LogoutModal';
 
 const CART_STORAGE_KEY = '@pos_cart_items';
 const POS_TOKEN = 'as23rlkjadsnlkcj23qkjnfsDKJcnzdfb3353ads54vd3favaeveavgbqaerbVEWDSC';
@@ -63,7 +67,7 @@ const NUM_ROWS = [
 const RIGHT_ACTIONS = [
   { type: 'plu' },
   { type: 'euro' },
-  { type: 'flip' },
+  { type: 'confirm' },
   { type: 'preise' },
 ];
 
@@ -107,6 +111,7 @@ const TableCardItem = React.memo(({
   orderSummary,
   baseUrl,
 }) => {
+  const { t } = useLanguage();
   const isOccupied = table.status?.toLowerCase() === 'occupied';
   const [elapsed, setElapsed] = useState(() => (isOccupied ? formatTimeAgo(table.occupied_at) : null));
   const [imageError, setImageError] = useState(false);
@@ -190,14 +195,14 @@ const TableCardItem = React.memo(({
             styles.statusPill,
             isOccupied ? styles.statusPillOccupied : styles.statusPillAvailable,
           ]}>
-          <Text style={styles.statusPillText}>{table.status || (isOccupied ? 'occupied' : 'available')}</Text>
+          <Text style={styles.statusPillText}>{isOccupied ? t('occupied') : t('available')}</Text>
         </View>
       </View>
 
       {/* Seats Capacity */}
       {table.seats ? (
         <Text style={[styles.tableSeatsText, isSelected && styles.tableSeatsTextSelected]}>
-          {table.seats} Plätze{table.min && table.maximum ? ` (${table.min}-${table.maximum})` : ''}
+          {table.seats} {t('seatsLabel')}{table.min && table.maximum ? ` (${table.min}-${table.maximum})` : ''}
         </Text>
       ) : null}
 
@@ -206,7 +211,7 @@ const TableCardItem = React.memo(({
         <View style={styles.occupiedTimePill}>
           <MaterialCommunityIcons name="clock-outline" size={12} color="#fff" style={{ marginRight: 4 }} />
           <Text style={styles.occupiedTimePillText} numberOfLines={1}>
-            Occupied {elapsed} ago
+            {t('occupiedAgo', { time: elapsed })}
           </Text>
         </View>
       ) : (
@@ -217,6 +222,10 @@ const TableCardItem = React.memo(({
 });
 
 const NumpadScreen = ({ navigation }) => {
+  const { t } = useLanguage();
+  const pusherSocketIdRef = useRef('914467.3149093');
+  const isLocalSyncRef = useRef(false);
+  const selectedTableIdRef = useRef(null);
   const [inputVal, setInputVal] = useState('');
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -227,6 +236,8 @@ const NumpadScreen = ({ navigation }) => {
   const [loading, setLoading] = useState(true);
 
   const reduxAccount = useSelector(state => state.auth?.GetAccount);
+  const currentUser = useSelector(state => state.auth?.userDetails);
+  const [logoutModalVisible, setLogoutModalVisible] = useState(false);
   const initialBaseUrl = reduxAccount?.base_url
     ? reduxAccount.base_url.replace(/\/+$/, '')
     : DEFAULT_BASE_URL;
@@ -270,6 +281,10 @@ const NumpadScreen = ({ navigation }) => {
 
   const [cartItems, setCartItems] = useState([]);
   const [expandedCartItems, setExpandedCartItems] = useState({});
+  const [checkedTableItems, setCheckedTableItems] = useState({});
+  const toggleTableItemCheck = itemId => {
+    setCheckedTableItems(prev => ({ ...prev, [itemId]: !prev[itemId] }));
+  };
   const toggleCartItemExpand = itemId => {
     setExpandedCartItems(prev => ({ ...prev, [itemId]: !prev[itemId] }));
   };
@@ -390,14 +405,20 @@ const NumpadScreen = ({ navigation }) => {
         };
       });
 
-      const bUrl = baseUrl || DEFAULT_BASE_URL;
+      const { bUrl: resolvedUrl, bId: resolvedBranch } = await resolveBaseUrlAndBranch();
+      const bUrl = resolvedUrl || baseUrl || DEFAULT_BASE_URL;
+      const bId =
+        selectedTable?.branch_id
+          ? String(selectedTable.branch_id)
+          : branchId || resolvedBranch || DEFAULT_BRANCH_ID;
+      isLocalSyncRef.current = true;
       const formBody = [
         `token=${encodeURIComponent(POS_TOKEN)}`,
         `tbl_id=${encodeURIComponent(tblId)}`,
-        `branch_id=${encodeURIComponent(branchId)}`,
+        `branch_id=${encodeURIComponent(bId)}`,
         `order_details=${encodeURIComponent(JSON.stringify(payloadDetails))}`,
-        `device_id=${encodeURIComponent('819d3f09-390f-40ee-9bd7-3de8bdc4425a')}`,
-        `socket_id=${encodeURIComponent('914467.3149093')}`,
+        `device_id=${encodeURIComponent('orderapp-mobile-pos')}`,
+        `socket_id=${encodeURIComponent(pusherSocketIdRef.current || '914467.3149093')}`,
       ].join('&');
 
       await fetch(`${bUrl}/API/POS/add_table_order.php`, {
@@ -409,9 +430,13 @@ const NumpadScreen = ({ navigation }) => {
         body: formBody,
       });
 
-      fetchTablesData(bUrl, branchId);
+      await fetchTablesData(bUrl, bId, true);
     } catch (e) {
       console.log('Error syncing table order:', e);
+    } finally {
+      setTimeout(() => {
+        isLocalSyncRef.current = false;
+      }, 600);
     }
   };
 
@@ -462,9 +487,22 @@ const NumpadScreen = ({ navigation }) => {
 
   const clearTableOrder = async (tableId) => {
     try {
-      const bUrl = baseUrl || DEFAULT_BASE_URL;
-      const body = `token=${encodeURIComponent(POS_TOKEN)}&tbl_id=${encodeURIComponent(tableId)}`;
-      await fetch(`${bUrl}/API/POS/clear_order.php`, {
+      isLocalSyncRef.current = true;
+      const { bUrl: resolvedUrl, bId: resolvedBranch } = await resolveBaseUrlAndBranch();
+      const bUrl = resolvedUrl || baseUrl || DEFAULT_BASE_URL;
+      const bId =
+        selectedTable?.branch_id
+          ? String(selectedTable.branch_id)
+          : branchId || resolvedBranch || DEFAULT_BRANCH_ID;
+      const body = [
+        `token=${encodeURIComponent(POS_TOKEN)}`,
+        `tbl_id=${encodeURIComponent(tableId)}`,
+        `table_id=${encodeURIComponent(tableId)}`,
+        `branch_id=${encodeURIComponent(bId)}`,
+        `device_id=${encodeURIComponent('orderapp-mobile-pos')}`,
+        `socket_id=${encodeURIComponent(pusherSocketIdRef.current || '914467.3149093')}`,
+      ].join('&');
+      const res = await fetch(`${bUrl}/API/POS/clear_order.php`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -472,55 +510,257 @@ const NumpadScreen = ({ navigation }) => {
         },
         body,
       });
+      const raw = await res.text();
+      console.log('clear_order.php response:', res.status, raw);
       await changeTableStatus(tableId, 'available');
-      fetchTablesData();
+      await fetchTablesData(bUrl, bId, true);
     } catch (e) {
       console.log('Error clearing table order:', e);
+    } finally {
+      setTimeout(() => {
+        isLocalSyncRef.current = false;
+      }, 600);
     }
   };
 
-  const handlePlaceOrder = async () => {
+  const printPosOrderReceipt = async ({
+    orderId,
+    items,
+    table,
+    typeOfOrder,
+    payType,
+    customer,
+    street,
+    houseNumber,
+    area,
+    subtotalAmt,
+    discountAmt,
+    deliveryAmt,
+    tax7Amt,
+    tax19Amt,
+    totalAmt,
+  }) => {
+    try {
+      const printerMac = await AsyncStorage.getItem('selectedPrinterMac');
+      if (!printerMac) {
+        console.log('Auto-print skipped: no selectedPrinterMac');
+        return false;
+      }
+
+      const authDetailsStr = await AsyncStorage.getItem('AuthDetails');
+      const authData = authDetailsStr ? JSON.parse(authDetailsStr) : {};
+
+      const shopName = authData?.name || authData?.url || 'Foodola';
+      const shopAddress = authData?.address || '';
+      const shopPhone = authData?.phone || '';
+
+      const now = new Date();
+      const dateStr = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+      const customerName = customer?.name || '';
+      const customerPhone = customer?.phone || '';
+      const streetLine = [street || customer?.street || '', houseNumber || customer?.house_no || '']
+        .filter(Boolean)
+        .join(' ');
+      const cityLine = [area?.postal_code || customer?.postal_code || '', area?.city || customer?.city || '']
+        .filter(Boolean)
+        .join(' - ');
+      const formattedAddress = [streetLine, cityLine].filter(Boolean).join(', ');
+
+      const orderTypeLabel = table
+        ? `Table: ${table.table_name || table.id}`
+        : typeOfOrder === 'pickup'
+          ? 'Pickup'
+          : 'Delivery';
+      const paymentLabel = String(payType).toLowerCase() === 'cash' ? 'Cash' : 'Online';
+
+      let receiptText = '';
+      receiptText += `[C]<b><font size='tall'>${shopName}</font></b>\n`;
+      if (shopAddress) {
+        receiptText += `[C]${shopAddress}\n`;
+      }
+      if (shopPhone) {
+        receiptText += `[C]Tel: ${shopPhone}\n`;
+      }
+      if (orderId) {
+        receiptText += `[C]<b>Order#: ${orderId}</b>\n`;
+      }
+      receiptText += '------------------------------------------------\n';
+      receiptText += `[C]${dateStr}\n`;
+      if (customerPhone) {
+        receiptText += `[C]<b>${customerPhone}</b>\n`;
+      }
+      if (customerName) {
+        receiptText += `[C]<b>${customerName}</b>\n`;
+      }
+      if (!table && typeOfOrder === 'delivery' && formattedAddress) {
+        receiptText += `[C]Address: ${formattedAddress}\n`;
+      }
+      receiptText += `[C]Order type: ${orderTypeLabel}\n`;
+      receiptText += `[C]Payment method: ${paymentLabel}\n`;
+      receiptText += '------------------------------------------------\n';
+
+      receiptText += `[C]<b><font size='normal'>Order details</font></b>\n`;
+      receiptText += '------------------------------------------------\n';
+      receiptText += '<b>CROWD  ARTICLE                                 PRICE</b>\n';
+      receiptText += '------------------------------------------------\n';
+
+      (items || []).forEach(item => {
+        const qty = Number(item.quantity) || 1;
+        const details = calculateItemDetails(item);
+        const unitOrCustom = item.customPrice != null
+          ? parseFloat(item.customPrice)
+          : parseFloat(item.unitPrice || details.itemTotal || item.product?.price || 0);
+        const linePrice = (Number.isFinite(unitOrCustom) ? unitOrCustom : 0) * qty;
+        const name = item.product?.name || item.deal_name || item.name || 'Artikel';
+        const maxChars = 30;
+        const firstLine = name.substring(0, maxChars);
+        const secondLine = name.substring(maxChars);
+
+        receiptText += `[L]<b>x${qty}    ${firstLine}[R]€${linePrice.toFixed(2)}</b>\n`;
+        if (secondLine.length > 0) {
+          receiptText += `[L]        ${secondLine}\n`;
+        }
+        receiptText += '[L]\n';
+
+        const isDealItem = item.product?.isDeal || item.isDeal || item.is_deal === 'yes';
+        if (isDealItem && Array.isArray(item.deal_items)) {
+          item.deal_items.forEach(di => {
+            (di.items_products || []).forEach(prod => {
+              receiptText += `[L]<b>  ${prod.prod_name || ''}</b>\n`;
+              (prod.addons || []).forEach(a => {
+                receiptText += `[L]        <b>+ x${a.quantity || 1} ${a.as_name}</b>\n`;
+              });
+              (prod.types || []).forEach(tp => {
+                if (tp.ts_name) {
+                  receiptText += `[L]        <b>+ ${tp.ts_name}</b>\n`;
+                }
+              });
+              (prod.dressing || []).forEach(dr => {
+                if (dr.dressing_name) {
+                  receiptText += `[L]        <b>+ ${dr.dressing_name}</b>\n`;
+                }
+              });
+            });
+          });
+        } else {
+          (item.addons || []).forEach(a => {
+            receiptText += `[L]        <b>+ x${a.quantity || 1} ${a.as_name}</b>\n`;
+          });
+          const itemTypes = item.types || (item.type ? [item.type] : []);
+          itemTypes.forEach(tp => {
+            if (tp?.ts_name) {
+              receiptText += `[L]        <b>+ ${tp.ts_name}</b>\n`;
+            }
+          });
+          const itemDressings = item.dressings || (item.dressing ? [item.dressing] : []);
+          itemDressings.forEach(dr => {
+            if (dr?.dressing_name) {
+              receiptText += `[L]        <b>+ ${dr.dressing_name}</b>\n`;
+            }
+          });
+        }
+
+        receiptText += '------------------------------------------------\n';
+      });
+
+      const actualVal = parseFloat(subtotalAmt) || 0;
+      const discVal = parseFloat(discountAmt) || 0;
+      const delivVal = parseFloat(deliveryAmt) || 0;
+      const t7Val = parseFloat(tax7Amt) || 0;
+      const t19Val = parseFloat(tax19Amt) || 0;
+      const totVal = parseFloat(totalAmt) || 0;
+
+      receiptText += `[L]<b>Actual price:</b>[R]<b>€${actualVal.toFixed(2)}</b>\n`;
+      receiptText += `[L]<b>Discount:</b>[R]<b>${discVal > 0 ? `-${discVal.toFixed(2)} €` : '€0.00'}</b>\n`;
+      receiptText += `[L]<b>Delivery:</b>[R]<b>€${delivVal.toFixed(2)}</b>\n`;
+      receiptText += `[L]<b>VAT (7%):</b>[R]<b>€${t7Val.toFixed(2)}</b>\n`;
+      receiptText += `[L]<b>VAT (19%):</b>[R]<b>€${t19Val.toFixed(2)}</b>\n`;
+      receiptText += '------------------------------------------------\n';
+      receiptText += `[L]<b><font size='tall'>In total:</font></b>[R]<b><font size='tall'>€${totVal.toFixed(2)}</font></b>\n`;
+      receiptText += '================================================\n\n';
+      receiptText += `[C]<b><font size='normal'>Thank you for your purchase!</font></b>\n\n`;
+      if (orderId) {
+        receiptText += `[C]<qrcode size='70'>${orderId}</qrcode>\n\n\n`;
+      } else {
+        receiptText += '\n\n';
+      }
+
+      await ThermalPrinter.printBluetooth({
+        payload: receiptText,
+        macAddress: printerMac,
+        printerWidthMM: 80,
+        printerNbrCharactersPerLine: 48,
+        autoCut: true,
+      });
+      return true;
+    } catch (printErr) {
+      console.log('Auto-print failed:', printErr);
+      return false;
+    }
+  };
+
+  const validateOrderBeforeSubmit = () => {
     if (cartItems.length === 0) {
-      Alert.alert('Hinweis', 'Der Warenkorb ist leer.');
-      return;
+      Alert.alert(t('notice'), t('cartIsEmpty'));
+      return false;
     }
 
     const discNum = parseFloat(additionalDiscount) || 0;
     if (discNum > rawCartTotal) {
       Alert.alert(
-        'Rabatt ungültig',
-        `Der Rabatt (€${discNum.toFixed(2)}) darf nicht höher als die Zwischensumme (€${rawCartTotal.toFixed(2)}) sein.`,
+        t('invalidDiscountTitle'),
+        `${t('discount')}: Max. €${rawCartTotal.toFixed(2)}`,
       );
-      return;
+      return false;
     }
     if (discNum < 0) {
-      Alert.alert('Rabatt ungültig', 'Der Rabatt darf nicht negativ sein.');
+      Alert.alert(t('invalidDiscountTitle'), t('invalidDiscountMsg'));
+      return false;
+    }
+
+    if (!selectedTable) {
+      if (orderType === 'pickup') {
+        if (!selectedUser) {
+          Alert.alert(t('customerMissingTitle'), t('pickupCustomerMissingMsg'));
+          setOrderDetailsVisible(true);
+          return false;
+        }
+      } else if (orderType === 'delivery') {
+        if (!selectedUser) {
+          Alert.alert(t('customerMissingTitle'), t('deliveryCustomerMissingMsg'));
+          setOrderDetailsVisible(true);
+          return false;
+        }
+        if (!selectedArea) {
+          Alert.alert(t('areaMissingTitle'), t('areaMissingMsg'));
+          setOrderDetailsVisible(true);
+          return false;
+        }
+        if (!streetQuery && !selectedUser?.street) {
+          Alert.alert(t('streetMissingTitle'), t('streetMissingMsg'));
+          setOrderDetailsVisible(true);
+          return false;
+        }
+        if (!houseNo && !selectedUser?.house_no) {
+          Alert.alert(t('houseNoMissingTitle'), t('houseNoMissingMsg'));
+          setOrderDetailsVisible(true);
+          return false;
+        }
+      }
+    }
+
+    return true;
+  };
+
+  const handlePlaceOrder = async () => {
+    if (!validateOrderBeforeSubmit()) {
       return;
     }
 
+    const discNum = parseFloat(additionalDiscount) || 0;
     setIsPlacingOrder(true);
     const { bUrl, bId } = await resolveBaseUrlAndBranch();
-
-    if (!selectedTable && orderType === 'delivery') {
-      if (!selectedUser) {
-        Alert.alert('Kunde fehlt', 'Bitte wählen Sie zuerst einen Kunden für die Lieferung aus oder geben Sie Kundendaten ein.');
-        setOrderDetailsVisible(true);
-        setIsPlacingOrder(false);
-        return;
-      }
-      if (!selectedArea) {
-        Alert.alert('Liefergebiet fehlt', 'Bitte wählen Sie ein Liefergebiet (Postleitzahl) aus.');
-        setOrderDetailsVisible(true);
-        setIsPlacingOrder(false);
-        return;
-      }
-      if (!streetQuery && !selectedUser?.street) {
-        Alert.alert('Straße fehlt', 'Bitte geben Sie die Lieferadresse (Straße) ein.');
-        setOrderDetailsVisible(true);
-        setIsPlacingOrder(false);
-        return;
-      }
-    }
 
     try {
       const orderDetailsPayload = cartItems.map(item => {
@@ -565,7 +805,11 @@ const NumpadScreen = ({ navigation }) => {
       }, 0);
       const totalCombinedDiscount = (itemDiscountsTotal + discNum).toFixed(2);
 
-      const effectiveBranchId = selectedTable?.branch_id ? String(selectedTable.branch_id) : String(bId);
+      const effectiveBranchId = selectedTable?.branch_id
+        ? String(selectedTable.branch_id)
+        : selectedArea?.branch_id
+          ? String(selectedArea.branch_id)
+          : String(bId);
       const params = {
         token: POS_TOKEN,
         platform: 'pos',
@@ -630,6 +874,25 @@ const NumpadScreen = ({ navigation }) => {
         return;
       }
       if (data && (data.status === true || data.status === 'true' || data.statusCode === 200 || data.order_id)) {
+        const placedOrderId = data.order_id || data.id || data.data?.order_id || data.data?.id || '';
+        await printPosOrderReceipt({
+          orderId: placedOrderId,
+          items: cartItems,
+          table: selectedTable,
+          typeOfOrder: orderType,
+          payType: paymentType,
+          customer: selectedUser,
+          street: streetQuery,
+          houseNumber: houseNo,
+          area: selectedArea,
+          subtotalAmt: rawCartTotal,
+          discountAmt: totalCombinedDiscount,
+          deliveryAmt: !selectedTable && isShippingEnabled ? shippingCost : 0,
+          tax7Amt: nettoTotal,
+          tax19Amt: mettoTotal,
+          totalAmt: grandTotal,
+        });
+
         Alert.alert(
           'Erfolg',
           selectedTable
@@ -663,6 +926,19 @@ const NumpadScreen = ({ navigation }) => {
   };
 
   const saveCart = (items) => {
+    if (selectedTable) {
+      const existingIds = new Set(cartItems.map(it => it.id));
+      const newlyAddedIds = items.filter(it => !existingIds.has(it.id)).map(it => it.id);
+      if (newlyAddedIds.length > 0) {
+        setCheckedTableItems(prev => {
+          const next = { ...prev };
+          newlyAddedIds.forEach(id => {
+            next[id] = true;
+          });
+          return next;
+        });
+      }
+    }
     setCartItems(items);
     if (selectedTable) {
       if (items.length > 0 && selectedTable.status?.toLowerCase() !== 'occupied') {
@@ -716,10 +992,12 @@ const NumpadScreen = ({ navigation }) => {
     return { bUrl, bId };
   };
 
-  const fetchTablesData = async (customBUrl, customBId) => {
+  const fetchTablesData = async (customBUrl, customBId, silent = false) => {
     let bUrl = customBUrl || baseUrl || DEFAULT_BASE_URL;
     let bId = customBId || branchId || DEFAULT_BRANCH_ID;
-    setLoadingTables(true);
+    if (!silent) {
+      setLoadingTables(true);
+    }
     try {
       const fetchTablesFor = async (targetUrl, targetBranch) => {
         try {
@@ -893,7 +1171,7 @@ const NumpadScreen = ({ navigation }) => {
     const matches = products.filter(p => String(p.sku_id).trim() === query);
 
     if (matches.length === 0) {
-      Alert.alert('Nicht gefunden', `Kein Produkt mit SKU "${inputVal}" gefunden.`);
+      Alert.alert(t('notFoundTitle'), t('skuNotFoundMsg', { sku: inputVal }));
       return;
     }
 
@@ -908,6 +1186,61 @@ const NumpadScreen = ({ navigation }) => {
     handleProductSelection(matchedProduct);
   };
 
+  const getNormalizedDealGroups = (arr, dataKey, idKey) => {
+    if (!Array.isArray(arr) || arr.length === 0) {
+      return [];
+    }
+    // Already grouped: [{ ao_id, ao_title, ao_data: [...] }] or [{ type_id, type_data: [...] }]
+    if (arr.some(g => Array.isArray(g?.[dataKey]))) {
+      return arr;
+    }
+    // Flat array: [{ as_id, as_name, ... }]
+    return [
+      {
+        [idKey]: 'default',
+        ao_title: arr[0]?.ao_title || 'Addons',
+        type_title: arr[0]?.type_title || 'Types',
+        dressing_title: arr[0]?.dressing_title || 'Dressing',
+        [dataKey]: arr,
+      },
+    ];
+  };
+
+  const computeDealAddonFreeMap = (addonsMap, addonOrder = [], freeLimit = 0) => {
+    const freeMap = {};
+    if (!freeLimit || freeLimit <= 0) {
+      return freeMap;
+    }
+    let remaining = freeLimit;
+    for (const asId of addonOrder) {
+      if (remaining <= 0) {
+        break;
+      }
+      const curFree = freeMap[asId] || 0;
+      const maxQty = addonsMap[asId]?.quantity || 0;
+      if (curFree < maxQty) {
+        freeMap[asId] = curFree + 1;
+        remaining -= 1;
+      }
+    }
+    // Fallback if order array missed any selected addons
+    if (remaining > 0) {
+      Object.keys(addonsMap).forEach(asId => {
+        if (remaining <= 0) {
+          return;
+        }
+        const maxQty = addonsMap[asId]?.quantity || 0;
+        const curFree = freeMap[asId] || 0;
+        const canGive = Math.min(remaining, maxQty - curFree);
+        if (canGive > 0) {
+          freeMap[asId] = curFree + canGive;
+          remaining -= canGive;
+        }
+      });
+    }
+    return freeMap;
+  };
+
   const calculateDealTotal = useMemo(() => {
     if (!selectedDeal) {return '0.00';}
     let total = parseFloat(selectedDeal.price) || 0;
@@ -917,27 +1250,24 @@ const NumpadScreen = ({ navigation }) => {
       if (sel.type) {
         total += parseFloat(sel.type.price) || 0;
       }
-      if (sel.dressing) {
-        total += parseFloat(sel.dressing.price) || 0;
-      }
-      // Calculate addons with isFreeInDeal logic (exact foodola-pos cartStore.js)
-      const addonsList = Object.values(sel.addons || {});
-      let remainingFree = parseInt(item.num_of_free_items, 10) || 0;
-      addonsList.forEach(a => {
+      const dressingsList = Array.isArray(sel.dressings)
+        ? sel.dressings
+        : sel.dressing
+          ? [sel.dressing]
+          : [];
+      dressingsList.forEach(d => {
+        total += parseFloat(d?.price) || 0;
+      });
+
+      const addonsMap = sel.addons || {};
+      const freeLimit = parseInt(item.num_of_free_items, 10) || 0;
+      const freeMap = computeDealAddonFreeMap(addonsMap, sel.addonOrder || [], freeLimit);
+      Object.values(addonsMap).forEach(a => {
         const qty = a.quantity || 0;
+        const freeQty = freeMap[a.as_id] || 0;
+        const paidQty = Math.max(0, qty - freeQty);
         const price = parseFloat(a.as_price) || 0;
-        const isFree = String(a.isFreeInDeal) === '1' || a.isFreeInDeal === 1;
-        if (isFree && remainingFree > 0) {
-          if (qty <= remainingFree) {
-            remainingFree -= qty;
-          } else {
-            const paidQty = qty - remainingFree;
-            total += paidQty * price;
-            remainingFree = 0;
-          }
-        } else {
-          total += qty * price;
-        }
+        total += paidQty * price;
       });
     });
 
@@ -965,13 +1295,66 @@ const NumpadScreen = ({ navigation }) => {
         totalPrice: (parseFloat(existing.unitPrice) * newQty).toFixed(2),
       };
       saveCart(nextCart);
+      if (selectedTable) {
+        setCheckedTableItems(prev => ({ ...prev, [existing.id]: true }));
+      }
       return;
     }
 
     const formattedDealItems = (deal.deal_items || []).map(dItem => {
       const itemSel = sel[dItem.item_id] || {};
       const selProd = itemSel.prod || dItem.items_products?.[0];
-      const addonsArray = Object.values(itemSel.addons || {}).filter(a => (a.quantity || 0) > 0);
+      const addonsMap = itemSel.addons || {};
+      const freeLimit = parseInt(dItem.num_of_free_items, 10) || 0;
+      const freeMap = computeDealAddonFreeMap(addonsMap, itemSel.addonOrder || [], freeLimit);
+
+      const formattedAddons = [];
+      Object.values(addonsMap).forEach(addon => {
+        const quantity = addon.quantity || 0;
+        if (quantity <= 0) {
+          return;
+        }
+        const freeQTY = freeMap[addon.as_id] || 0;
+        const isPriceZero = Number(addon.as_price || 0) === 0;
+
+        if (freeQTY >= quantity || isPriceZero) {
+          formattedAddons.push({
+            ...addon,
+            freeQTY,
+            is_free: 1,
+            isFreeInDeal: '1',
+          });
+        } else if (freeQTY > 0 && freeQTY < quantity) {
+          formattedAddons.push({
+            ...addon,
+            quantity: freeQTY,
+            freeQTY,
+            is_free: 1,
+            isFreeInDeal: '1',
+          });
+          formattedAddons.push({
+            ...addon,
+            quantity: quantity - freeQTY,
+            freeQTY: 0,
+            is_free: 0,
+            isFreeInDeal: '0',
+          });
+        } else {
+          formattedAddons.push({
+            ...addon,
+            freeQTY: 0,
+            is_free: 0,
+            isFreeInDeal: '0',
+          });
+        }
+      });
+
+      const dressingsArray = Array.isArray(itemSel.dressings)
+        ? itemSel.dressings
+        : itemSel.dressing
+          ? [itemSel.dressing]
+          : [];
+
       return {
         item_id: dItem.item_id,
         item_title: dItem.item_title,
@@ -981,9 +1364,9 @@ const NumpadScreen = ({ navigation }) => {
               {
                 prod_id: selProd.prod_id,
                 prod_name: selProd.prod_name,
-                addons: addonsArray,
+                addons: formattedAddons,
                 types: itemSel.type ? [itemSel.type] : [],
-                dressing: itemSel.dressing ? [itemSel.dressing] : [],
+                dressing: dressingsArray,
                 num_of_free_items: dItem.num_of_free_items,
               },
             ]
@@ -1012,6 +1395,14 @@ const NumpadScreen = ({ navigation }) => {
     saveCart(nextCart);
   };
 
+  const getDefaultTypeForDealProd = prod => {
+    if (!prod?.types || prod.types.length === 0) {
+      return null;
+    }
+    const groups = getNormalizedDealGroups(prod.types, 'type_data', 'type_id');
+    return groups[0]?.type_data?.[0] || null;
+  };
+
   const handleProductSelection = (product) => {
     if (product.isDeal) {
       if (product.deal_items && product.deal_items.length > 0) {
@@ -1021,8 +1412,9 @@ const NumpadScreen = ({ navigation }) => {
           initSelections[item.item_id] = {
             prod: firstProd,
             addons: {},
-            type: null,
-            dressing: null,
+            addonOrder: [],
+            type: getDefaultTypeForDealProd(firstProd),
+            dressings: [],
           };
         });
         setSelectedDeal(product);
@@ -1079,7 +1471,13 @@ const NumpadScreen = ({ navigation }) => {
   const setDealItemProd = (itemId, prod) => {
     setDealSelections(prev => ({
       ...prev,
-      [itemId]: { prod, addons: {}, type: null, dressing: null },
+      [itemId]: {
+        prod,
+        addons: {},
+        addonOrder: [],
+        type: getDefaultTypeForDealProd(prod),
+        dressings: [],
+      },
     }));
   };
 
@@ -1096,11 +1494,16 @@ const NumpadScreen = ({ navigation }) => {
   const setDealItemDressing = (itemId, dressing) => {
     setDealSelections(prev => {
       const cur = prev[itemId] || {};
+      const currentDressings = Array.isArray(cur.dressings) ? cur.dressings : [];
+      const exists = currentDressings.some(d => d.ds_id === dressing.ds_id);
+      const nextDressings = exists
+        ? currentDressings.filter(d => d.ds_id !== dressing.ds_id)
+        : [...currentDressings, dressing];
       return {
         ...prev,
         [itemId]: {
           ...cur,
-          dressing: cur.dressing?.ds_id === dressing.ds_id ? null : dressing,
+          dressings: nextDressings,
         },
       };
     });
@@ -1118,11 +1521,21 @@ const NumpadScreen = ({ navigation }) => {
       } else {
         delete updated[addon.as_id];
       }
+      const nextOrder = [...(cur.addonOrder || [])];
+      if (delta > 0) {
+        nextOrder.push(addon.as_id);
+      } else if (delta < 0 && curQty > 0) {
+        const lastIdx = nextOrder.lastIndexOf(addon.as_id);
+        if (lastIdx !== -1) {
+          nextOrder.splice(lastIdx, 1);
+        }
+      }
       return {
         ...prev,
         [itemId]: {
           ...cur,
           addons: updated,
+          addonOrder: nextOrder,
         },
       };
     });
@@ -1211,6 +1624,9 @@ const NumpadScreen = ({ navigation }) => {
         totalPrice: (parseFloat(existing.unitPrice) * newQty).toFixed(2),
       };
       saveCart(nextCart);
+      if (selectedTable) {
+        setCheckedTableItems(prev => ({ ...prev, [existing.id]: true }));
+      }
     } else {
       const newItem = {
         id: `${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
@@ -1264,13 +1680,14 @@ const NumpadScreen = ({ navigation }) => {
 
   const handlePriceUpdate = () => {
     if (!priceDialog.item) {
+      Keyboard.dismiss();
       setPriceDialog({ visible: false, item: null, price: '' });
       return;
     }
     const sanitized = String(priceDialog.price).replace(',', '.').trim();
     const parsed = parseFloat(sanitized);
     if (isNaN(parsed) || parsed < 0) {
-      Alert.alert('Ungültiger Preis', 'Bitte geben Sie einen gültigen Preis ein.');
+      Alert.alert(t('invalidPriceTitle'), t('invalidPriceMsg'));
       return;
     }
 
@@ -1287,9 +1704,20 @@ const NumpadScreen = ({ navigation }) => {
         customPrice: newCustomPrice,
         unitPrice: unitStr,
         totalPrice: totalStr,
+        ...(it.rawTableItem
+          ? {
+              rawTableItem: {
+                ...it.rawTableItem,
+                price: unitStr,
+                custom_price: unitStr,
+                priceWithAddons: newCustomPrice,
+              },
+            }
+          : {}),
       };
     });
 
+    Keyboard.dismiss();
     saveCart(nextCart);
     setPriceDialog({ visible: false, item: null, price: '' });
   };
@@ -1297,19 +1725,17 @@ const NumpadScreen = ({ navigation }) => {
   const clearCart = () => {
     if (cartItems.length === 0) {return;}
     Alert.alert(
-      selectedTable ? `Tisch ${selectedTable.table_name} leeren` : 'Warenkorb leeren',
-      selectedTable
-        ? 'Möchten Sie alle Artikel entfernen und diesen Tisch freigeben?'
-        : 'Möchten Sie alle Artikel entfernen?',
+      selectedTable ? t('clearTableTitle', { table: selectedTable.table_name }) : t('clearCartTitle'),
+      selectedTable ? t('clearTableMsg') : t('clearCartMsg'),
       [
-        { text: 'Abbrechen', style: 'cancel' },
+        { text: t('cancel'), style: 'cancel' },
         {
-          text: 'Löschen',
+          text: t('clear'),
           style: 'destructive',
           onPress: async () => {
             if (selectedTable) {
               await clearTableOrder(selectedTable.id);
-              saveCart([]);
+              setCartItems([]);
               setSelectedTable(prev => (prev ? { ...prev, status: 'available', occupied_at: null } : null));
               setTables(prev =>
                 prev.map(t =>
@@ -1366,6 +1792,261 @@ const NumpadScreen = ({ navigation }) => {
     }
   };
 
+  const convertTableOrderItems = useCallback((items) => {
+    if (!Array.isArray(items) || items.length === 0) {
+      return [];
+    }
+    return items.map((it, idx) => {
+      const resolvedPrice =
+        it.custom_price != null && it.custom_price !== '' && it.custom_price !== 'null'
+          ? parseFloat(it.custom_price)
+          : it.customPrice != null && it.customPrice !== ''
+            ? parseFloat(it.customPrice)
+            : it.unitPrice != null && it.unitPrice !== ''
+              ? parseFloat(it.unitPrice)
+              : it.priceWithAddons != null && it.priceWithAddons !== ''
+                ? parseFloat(it.priceWithAddons)
+                : parseFloat(it.deal_price || it.price || 0);
+      const unitNum = isNaN(resolvedPrice) ? 0 : resolvedPrice;
+      const qtyNum = Number(it.quantity || it.qty || it.deal_qty) || 1;
+      const isDealItem = it.for_deal_only === '1' || it.isDeal || it.is_deal === 'yes';
+
+      return {
+        id: it._cartId || `tbl_${idx}_${it.id || it.deal_id || it.sku_id || 'item'}`,
+        product: {
+          id: it.id || it.deal_id,
+          name: it.name || it.deal_name || 'Item',
+          price: String(it.price || it.cost || it.deal_price || '0.00'),
+          img: it.img || it.deal_image || '',
+          sku_id: it.sku_id,
+          category_id: it.category_id,
+          sub_category_id: it.sub_category_id,
+          isDeal: isDealItem,
+        },
+        isDeal: isDealItem,
+        deal_items: it.deal_items || [],
+        addons: it.addons || [],
+        type: it.types?.[0] || it.type || null,
+        dressing: it.dressings?.[0] || it.dressing || null,
+        quantity: qtyNum,
+        customPrice:
+          it.custom_price != null && it.custom_price !== '' && it.custom_price !== 'null'
+            ? parseFloat(it.custom_price)
+            : it.customPrice != null
+              ? parseFloat(it.customPrice)
+              : null,
+        unitPrice: unitNum.toFixed(2),
+        totalPrice: (unitNum * qtyNum).toFixed(2),
+        rawTableItem: it,
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    selectedTableIdRef.current = selectedTable?.id ?? null;
+  }, [selectedTable]);
+
+  // Sync currently open table cart whenever tableOrders updates remotely
+  useEffect(() => {
+    if (!selectedTable?.id || isLocalSyncRef.current) {
+      return;
+    }
+    const order = tableOrders.find(o => String(o.tbl_id) === String(selectedTable.id));
+    let items = [];
+    if (order && order.order_details) {
+      try {
+        items = typeof order.order_details === 'string' ? JSON.parse(order.order_details) : order.order_details;
+      } catch (e) {
+        items = [];
+      }
+    }
+    const converted = convertTableOrderItems(items);
+    setCartItems(converted);
+    setCheckedTableItems(prev => {
+      const next = { ...prev };
+      converted.forEach(it => {
+        if (next[it.id] === undefined) {
+          next[it.id] = true;
+        }
+      });
+      return next;
+    });
+
+    const updatedTable = tables.find(t => String(t.id) === String(selectedTable.id));
+    if (updatedTable && updatedTable.status !== selectedTable.status) {
+      setSelectedTable(updatedTable);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tableOrders, tables]);
+
+  // Listen to Pusher events forwarded from NewOrdersScreen via DeviceEventEmitter
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('POS_TABLE_SOCKET_EVENT', event => {
+      try {
+        const rawData = event?.data;
+        const parsed = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
+        const evTableId = parsed?.table_id ?? parsed?.tbl_id;
+        if (evTableId !== undefined && evTableId !== null) {
+          console.log('Numpad received table socket event:', evTableId, parsed?.device_id);
+          // Ignore echo from our own device
+          if (parsed?.device_id === 'orderapp-mobile-pos') {
+            return;
+          }
+          isLocalSyncRef.current = false;
+          if (
+            selectedTableIdRef.current &&
+            String(evTableId) === String(selectedTableIdRef.current) &&
+            parsed?.cart_items !== undefined
+          ) {
+            let incomingItems = [];
+            try {
+              incomingItems =
+                typeof parsed.cart_items === 'string'
+                  ? JSON.parse(parsed.cart_items)
+                  : parsed.cart_items;
+            } catch (_e) {
+              incomingItems = [];
+            }
+            setCartItems(convertTableOrderItems(Array.isArray(incomingItems) ? incomingItems : []));
+          }
+          fetchTablesData();
+        }
+      } catch (e) {
+        console.log('Numpad socket parse error:', e);
+      }
+    });
+
+    return () => {
+      sub.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    let mounted = true;
+
+    const setupTablePusher = async () => {
+      try {
+        const authStr = await AsyncStorage.getItem('AuthDetails');
+        if (!authStr || !mounted) {
+          return;
+        }
+        const authData = JSON.parse(authStr);
+        const channelsToJoin = [authData?.channel_1, authData?.channel_2].filter(
+          (ch, idx, arr) => Boolean(ch) && arr.indexOf(ch) === idx,
+        );
+        if (channelsToJoin.length === 0) {
+          return;
+        }
+
+        const pusher = Pusher.getInstance();
+        const connState = pusher.connectionState;
+        if (!connState || connState === 'DISCONNECTED' || connState === 'DISCONNECTING') {
+          try {
+            await pusher.init({
+              apiKey: 'a1964c3ac950c1a0cdf5',
+              cluster: 'mt1',
+              onConnectionStateChange: async (currentState) => {
+                if (currentState === 'CONNECTED') {
+                  try {
+                    const sid = await pusher.getSocketId();
+                    if (sid) {
+                      pusherSocketIdRef.current = sid;
+                    }
+                  } catch (_e) {}
+                }
+              },
+            });
+          } catch (_initErr) {
+            // Already initialized by NewOrdersScreen
+          }
+        }
+
+        for (const channelName of channelsToJoin) {
+          try {
+            await pusher.subscribe({
+              channelName,
+              onEvent: event => {
+                if (!mounted) {
+                  return;
+                }
+                const evName = String(event?.eventName || '').toLowerCase();
+                const evDataStr = String(event?.data || '');
+                const isTableEvent =
+                  evName.includes('table') ||
+                  evName.includes('clear') ||
+                  evName.includes('pos') ||
+                  evDataStr.includes('tbl_id') ||
+                  evDataStr.includes('table_id') ||
+                  evDataStr.includes('order_details');
+
+                if (isTableEvent) {
+                  console.log('Numpad Pusher table event:', event?.eventName, event?.data);
+                  try {
+                    const parsed = typeof event?.data === 'string' ? JSON.parse(event.data) : event?.data;
+                    if (parsed?.device_id === 'orderapp-mobile-pos') {
+                      return;
+                    }
+                    const evTableId = parsed?.table_id ?? parsed?.tbl_id;
+                    if (
+                      evTableId !== undefined &&
+                      evTableId !== null &&
+                      selectedTableIdRef.current &&
+                      String(evTableId) === String(selectedTableIdRef.current) &&
+                      parsed?.cart_items !== undefined
+                    ) {
+                      const incomingItems =
+                        typeof parsed.cart_items === 'string'
+                          ? JSON.parse(parsed.cart_items)
+                          : parsed.cart_items;
+                      setCartItems(convertTableOrderItems(Array.isArray(incomingItems) ? incomingItems : []));
+                    }
+                  } catch (_parseErr) {}
+                  isLocalSyncRef.current = false;
+                  fetchTablesData(undefined, undefined, true);
+                }
+              },
+            });
+          } catch (_subErr) {
+            // Already subscribed
+          }
+        }
+
+        if (!pusher.connectionState || pusher.connectionState === 'DISCONNECTED') {
+          await pusher.connect().catch(() => {});
+        }
+        try {
+          const sid = await pusher.getSocketId();
+          if (sid) {
+            pusherSocketIdRef.current = sid;
+          }
+        } catch (_e) {}
+      } catch (e) {
+        console.log('Numpad Pusher setup error:', e);
+      }
+    };
+
+    setupTablePusher();
+
+    return () => {
+      mounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Periodic silent sync only when a table is actively selected and no modal/edit is open
+  useEffect(() => {
+    if (!selectedTable?.id || tablesModalVisible || priceDialog.visible || splitModalVisible) {
+      return;
+    }
+    const interval = setInterval(() => {
+      if (!isLocalSyncRef.current) {
+        fetchTablesData(undefined, undefined, true);
+      }
+    }, 4000);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTable?.id, tablesModalVisible, priceDialog.visible, splitModalVisible]);
+
   const handleSelectTable = (table) => {
     if (selectedTable?.id === table.id) {
       handleClearSelectedTable();
@@ -1386,32 +2067,13 @@ const NumpadScreen = ({ navigation }) => {
       }
     }
 
-    if (Array.isArray(items) && items.length > 0) {
-      const convertedCart = items.map((it, idx) => ({
-        id: `${Date.now()}_${idx}_${it.id || it.sku_id || Math.random()}`,
-        product: {
-          id: it.id,
-          name: it.name || it.deal_name || 'Item',
-          price: String(it.price || it.cost || it.deal_price || '0.00'),
-          img: it.img || it.deal_image || '',
-          sku_id: it.sku_id,
-          category_id: it.category_id,
-          sub_category_id: it.sub_category_id,
-          isDeal: it.for_deal_only === '1' || it.isDeal || it.is_deal === 'yes',
-        },
-        addons: it.addons || [],
-        type: it.types?.[0] || it.type || null,
-        dressing: it.dressings?.[0] || it.dressing || null,
-        quantity: Number(it.quantity || it.qty || it.deal_qty) || 1,
-        customPrice: it.custom_price != null && it.custom_price !== '' && it.custom_price !== 'null' ? parseFloat(it.custom_price) : (it.customPrice != null ? parseFloat(it.customPrice) : null),
-        unitPrice: (parseFloat(it.priceWithAddons || it.custom_price || it.customPrice || it.deal_price || it.price) || 0).toFixed(2),
-        totalPrice: ((parseFloat(it.priceWithAddons || it.custom_price || it.customPrice || it.deal_price || it.price) || 0) * (Number(it.quantity || it.qty || it.deal_qty) || 1)).toFixed(2),
-        rawTableItem: it,
-      }));
-      setCartItems(convertedCart);
-    } else {
-      setCartItems([]);
-    }
+    const converted = convertTableOrderItems(items);
+    const initialChecked = {};
+    converted.forEach(it => {
+      initialChecked[it.id] = true;
+    });
+    setCheckedTableItems(initialChecked);
+    setCartItems(converted);
   };
 
   const handleClearSelectedTable = () => {
@@ -1427,6 +2089,7 @@ const NumpadScreen = ({ navigation }) => {
             text: 'Nur abwählen',
             onPress: () => {
               setSelectedTable(null);
+              setCheckedTableItems({});
               setCartItems([]);
               loadSavedCart();
             },
@@ -1798,8 +2461,7 @@ const NumpadScreen = ({ navigation }) => {
   }, [selectedSplitItems, calculateItemDetails]);
 
   const openSplitOrderModal = () => {
-    if (cartItems.length === 0) {
-      Alert.alert('Hinweis', 'Der Warenkorb ist leer.');
+    if (!validateOrderBeforeSubmit()) {
       return;
     }
     setSelectedSplitItems([]);
@@ -1807,7 +2469,7 @@ const NumpadScreen = ({ navigation }) => {
     setSplitModalVisible(true);
   };
 
-  const buildKitchenSlipReceipt = () => {
+  const buildKitchenSlipReceipt = (itemsToPrint = cartItems) => {
     const now = new Date();
     const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const dateStr = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
@@ -1816,7 +2478,7 @@ const NumpadScreen = ({ navigation }) => {
     receipt += `[C]<b>Tisch: ${selectedTable?.table_name || selectedTable?.id}</b>\n`;
     receipt += `[C]${dateStr} ${timeStr}\n`;
     receipt += '------------------------------------------------\n';
-    cartItems.forEach(item => {
+    itemsToPrint.forEach(item => {
       const qty = item.quantity || 1;
       const name = item.product?.name || item.deal_name || 'Artikel';
       receipt += `[L]<b>${qty}x ${name}</b>\n`;
@@ -1857,7 +2519,13 @@ const NumpadScreen = ({ navigation }) => {
   const handlePrintKitchenSlip = async () => {
     if (!selectedTable) {return;}
     if (!cartItems || cartItems.length === 0) {
-      Alert.alert('Hinweis', 'Der Warenkorb ist leer.');
+      Alert.alert(t('notice'), t('cartIsEmpty'));
+      return;
+    }
+
+    const selectedForSlip = cartItems.filter(item => Boolean(checkedTableItems[item.id]));
+    if (selectedForSlip.length === 0) {
+      Alert.alert(t('notice'), t('selectKitchenSlipItemMsg'));
       return;
     }
 
@@ -1898,7 +2566,7 @@ const NumpadScreen = ({ navigation }) => {
       const printerMac = await AsyncStorage.getItem('selectedPrinterMac');
       if (printerMac) {
         await ThermalPrinter.printBluetooth({
-          payload: buildKitchenSlipReceipt(),
+          payload: buildKitchenSlipReceipt(selectedForSlip),
           macAddress: printerMac,
           printerWidthMM: 80,
           printerNbrCharactersPerLine: 48,
@@ -1912,14 +2580,24 @@ const NumpadScreen = ({ navigation }) => {
 
     setIsSendingKitchenSlip(false);
 
+    if (pushSuccess || localPrinted) {
+      setCheckedTableItems(prev => {
+        const next = { ...prev };
+        selectedForSlip.forEach(it => {
+          next[it.id] = false;
+        });
+        return next;
+      });
+    }
+
     if (pushSuccess && localPrinted) {
-      Alert.alert('Kitchen Slip', 'Küchenbon gesendet und lokal gedruckt.');
+      Alert.alert(t('kitchenSlip'), t('kitchenSlipBothMsg'));
     } else if (pushSuccess) {
-      Alert.alert('Kitchen Slip', 'Küchenbon erfolgreich an die Küche gesendet.');
+      Alert.alert(t('kitchenSlip'), t('kitchenSlipSentMsg'));
     } else if (localPrinted) {
-      Alert.alert('Kitchen Slip', 'Küchenbon lokal gedruckt.');
+      Alert.alert(t('kitchenSlip'), t('kitchenSlipPrintedMsg'));
     } else {
-      Alert.alert('Fehler', pushMessage || 'Küchenbon konnte nicht gesendet werden.');
+      Alert.alert(t('errorTitle'), pushMessage || t('kitchenSlipErrorMsg'));
     }
   };
 
@@ -1951,7 +2629,7 @@ const NumpadScreen = ({ navigation }) => {
 
   const handlePlaceSplitOrder = async () => {
     if (selectedSplitItems.length === 0) {
-      Alert.alert('Hinweis', 'Bitte wählen Sie mindestens einen Artikel zum Teilen aus.');
+      Alert.alert(t('notice'), t('selectSplitItemMsg'));
       return;
     }
 
@@ -1991,10 +2669,15 @@ const NumpadScreen = ({ navigation }) => {
         };
       });
 
+      const effectiveSplitBranchId = selectedTable?.branch_id
+        ? String(selectedTable.branch_id)
+        : selectedArea?.branch_id
+          ? String(selectedArea.branch_id)
+          : String(bId);
       const params = {
         token: POS_TOKEN,
         platform: 'pos',
-        branch_id: String(bId),
+        branch_id: effectiveSplitBranchId,
         user_id: selectedUser ? String(selectedUser.id) : String(bId),
         payment_type: splitPaymentType,
         payment_status: 'paid',
@@ -2041,6 +2724,25 @@ const NumpadScreen = ({ navigation }) => {
       }
 
       if (data && (data.status === true || data.status === 'true' || data.statusCode === 200 || data.order_id)) {
+        const placedSplitOrderId = data.order_id || data.id || data.data?.order_id || data.data?.id || '';
+        await printPosOrderReceipt({
+          orderId: placedSplitOrderId,
+          items: selectedSplitItems,
+          table: selectedTable,
+          typeOfOrder: orderType,
+          payType: splitPaymentType,
+          customer: selectedUser,
+          street: streetQuery,
+          houseNumber: houseNo,
+          area: selectedArea,
+          subtotalAmt: splitTotal,
+          discountAmt: 0,
+          deliveryAmt: 0,
+          tax7Amt: splitNettoTotal,
+          tax19Amt: splitMettoTotal,
+          totalAmt: splitTotal.toFixed(2),
+        });
+
         // Calculate remaining items
         const remainingItems = cartItems
           .map(cartItem => {
@@ -2176,14 +2878,14 @@ const NumpadScreen = ({ navigation }) => {
         </TouchableOpacity>
       );
     }
-    if (action.type === 'flip') {
+    if (action.type === 'confirm') {
       return (
         <TouchableOpacity
           key={idx}
-          style={[styles.cell, styles.flipActionCell]}
-          onPress={() => setIsFlipped(true)}>
-          <MaterialCommunityIcons name="swap-horizontal" size={24} color="#1565c0" />
-          <Text style={styles.flipActionLabel}>Flip</Text>
+          style={[styles.cell, styles.confirmSkuCell]}
+          onPress={handleConfirmSKU}>
+          <MaterialCommunityIcons name="check" size={24} color="#16a34a" />
+          <Text style={styles.confirmSkuLabel}>OK</Text>
         </TouchableOpacity>
       );
     }
@@ -2200,22 +2902,6 @@ const NumpadScreen = ({ navigation }) => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.topBar}>
-        <View style={styles.onlineDot} />
-        <View style={styles.topActions}>
-          <TouchableOpacity style={styles.topBtn}>
-            <MaterialCommunityIcons name="dots-horizontal" size={22} color="#333" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.topBtn}>
-            <MaterialCommunityIcons name="share-outline" size={22} color="#333" />
-            <Text style={styles.badgeText}>{cartItems.length}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.topBtn}>
-            <MaterialCommunityIcons name="magnify" size={22} color="#333" />
-          </TouchableOpacity>
-        </View>
-      </View>
-
       <View style={styles.posHeader}>
         <TouchableOpacity
           style={[styles.headerItem, selectedTable && styles.headerItemTableActive]}
@@ -2230,7 +2916,7 @@ const NumpadScreen = ({ navigation }) => {
               styles.headerItemText,
               selectedTable && styles.headerItemTextTableActive,
             ]}>
-            {selectedTable ? selectedTable.table_name : 'Select Table'}
+            {selectedTable ? selectedTable.table_name : t('selectTable')}
           </Text>
           {selectedTable && (
             <TouchableOpacity
@@ -2253,19 +2939,25 @@ const NumpadScreen = ({ navigation }) => {
             />
             <Text style={styles.headerItemOrderTypeText} numberOfLines={1}>
               {orderType === 'delivery'
-                ? (selectedUser ? `Delivery (${selectedUser.name})` : 'Delivery')
-                : (selectedUser ? `Pickup (${selectedUser.name})` : 'Pickup')}
+                ? (selectedUser ? `${t('delivery')} (${selectedUser.name})` : t('delivery'))
+                : (selectedUser ? `${t('pickup')} (${selectedUser.name})` : t('pickup'))}
             </Text>
           </TouchableOpacity>
         )}
 
-        <View style={styles.headerItem}>
-          <MaterialCommunityIcons name="account" size={19} color="#333" />
-          <Text style={styles.headerItemText}>1 BEDIENER 1</Text>
-        </View>
-        <View style={styles.headerItem}>
-          <Text style={styles.euroPrefix}>€</Text>
-          <Text style={styles.headerItemText}>{grandTotal}</Text>
+        <View style={styles.headerRightWrap}>
+          <View style={styles.headerItem}>
+            <Text style={styles.euroPrefix}>€</Text>
+            <Text style={styles.headerItemText}>{grandTotal}</Text>
+          </View>
+          {currentUser?.role_id == 4 && (
+            <TouchableOpacity
+              style={styles.headerLogoutBtn}
+              onPress={() => setLogoutModalVisible(true)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <MaterialCommunityIcons name="logout" size={20} color="#d32f2f" />
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
@@ -2278,7 +2970,7 @@ const NumpadScreen = ({ navigation }) => {
           <MaterialCommunityIcons name="account-circle" size={17} color="#1d4ed8" />
           <Text style={styles.customerTopBannerText} numberOfLines={1}>
             <Text style={styles.customerTopBannerBold}>
-              {selectedUser?.name || 'Kunde'}
+              {selectedUser?.name || t('customerFallback')}
             </Text>
             {selectedUser?.phone ? ` • 📞 ${selectedUser.phone}` : ''}
             {streetQuery || selectedUser?.street
@@ -2308,34 +3000,13 @@ const NumpadScreen = ({ navigation }) => {
             <View style={styles.cartHeaderBar}>
               <View style={styles.cartHeaderLeft}>
                 <MaterialCommunityIcons name="cart-outline" size={19} color="#0f172a" />
-                <Text style={styles.cartHeaderTitle}>Warenkorb</Text>
+                <Text style={styles.cartHeaderTitle}>{t('cart')}</Text>
                 {cartItems.length > 0 && (
                   <View style={styles.cartCountBadge}>
                     <Text style={styles.cartCountBadgeText}>{cartItems.length}</Text>
                   </View>
                 )}
               </View>
-              {cartItems.length > 0 && (
-                <View style={styles.cartHeaderRightActions}>
-                  <TouchableOpacity
-                    style={styles.cartSplitBtn}
-                    onPress={openSplitOrderModal}
-                    activeOpacity={0.7}
-                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                    <MaterialCommunityIcons name="call-split" size={14} color="#1d4ed8" />
-                    <Text style={styles.cartSplitBtnText}>Split</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.cartClearBtn}
-                    onPress={clearCart}
-                    activeOpacity={0.7}
-                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                    <MaterialCommunityIcons name="trash-can-outline" size={14} color="#dc2626" />
-                    <Text style={styles.cartClearBtnText}>Leeren</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
             </View>
 
             <FlatList
@@ -2367,8 +3038,22 @@ const NumpadScreen = ({ navigation }) => {
 
                 return (
                   <View style={styles.cartCard}>
-                    {/* Top Row: Thumbnail + Title & Unit Price + Subtotal */}
+                    {/* Top Row: Table Checkbox (if table selected) + Thumbnail + Title & Unit Price + Subtotal */}
                     <View style={styles.cartCardTop}>
+                      {selectedTable && (
+                        <TouchableOpacity
+                          onPress={() => toggleTableItemCheck(item.id)}
+                          activeOpacity={0.7}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                          style={[
+                            styles.tableItemCheckbox,
+                            checkedTableItems[item.id] && styles.tableItemCheckboxActive,
+                          ]}>
+                          {checkedTableItems[item.id] && (
+                            <MaterialCommunityIcons name="check" size={13} color="#ffffff" />
+                          )}
+                        </TouchableOpacity>
+                      )}
                       {imgSource ? (
                         <Image source={imgSource} style={styles.cartItemThumb} />
                       ) : (
@@ -2489,7 +3174,7 @@ const NumpadScreen = ({ navigation }) => {
                           activeOpacity={0.7}
                           hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
                           <Text style={styles.cartCustomsToggleText}>
-                            Extras ({customsCount})
+                            {t('extras')} ({customsCount})
                           </Text>
                           <MaterialCommunityIcons
                             name={isExpanded ? 'chevron-up' : 'chevron-down'}
@@ -2515,8 +3200,8 @@ const NumpadScreen = ({ navigation }) => {
                   <View style={styles.cartEmptyIconCircle}>
                     <MaterialCommunityIcons name="cart-outline" size={32} color="#94a3b8" />
                   </View>
-                  <Text style={styles.cartEmptyTitle}>Warenkorb ist leer</Text>
-                  <Text style={styles.cartEmptySubtitle}>Artikel auswählen oder Numpad eingeben</Text>
+                  <Text style={styles.cartEmptyTitle}>{t('cartEmpty')}</Text>
+                  <Text style={styles.cartEmptySubtitle}>{t('selectItemOrNumpad')}</Text>
                 </View>
               }
             />
@@ -2527,20 +3212,20 @@ const NumpadScreen = ({ navigation }) => {
                 {/* Row 1: Taxes side-by-side (inline single line) */}
                 <View style={styles.summaryDualRow}>
                   <View style={styles.summaryInlineCol}>
-                    <Text style={styles.summaryRowLabel}>MwSt. (7%):</Text>
+                    <Text style={styles.summaryRowLabel}>{t('vat7')}</Text>
                     <Text style={styles.summaryRowVal}>€{nettoTotal}</Text>
                   </View>
                   <View style={styles.summaryInlineCol}>
-                    <Text style={styles.summaryRowLabel}>MwSt. (19%):</Text>
+                    <Text style={styles.summaryRowLabel}>{t('vat19')}</Text>
                     <Text style={styles.summaryRowVal}>€{mettoTotal}</Text>
                   </View>
                 </View>
 
-                {/* Row 2: Discount & Shipping side-by-side */}
+                {/* Row 2: Discount & Shipping side-by-side (hide Delivery when table is selected) */}
                 <View style={styles.summaryDualRow}>
                   <View style={styles.summaryDualCol}>
                     <View style={styles.discountRow}>
-                      <Text style={styles.summaryRowLabel}>Rabatt:</Text>
+                      <Text style={styles.summaryRowLabel}>{t('discount')}:</Text>
                       <View style={[styles.discountInputWrap, isInvalidDiscount && styles.inputErrorBorder]}>
                         <TextInput
                           style={styles.discountInput}
@@ -2562,81 +3247,40 @@ const NumpadScreen = ({ navigation }) => {
                       </Text>
                     )}
                   </View>
-                  <View style={styles.summaryInlineCol}>
-                    <TouchableOpacity
-                      style={styles.shippingCheckboxRow}
-                      onPress={toggleShipping}
-                      activeOpacity={0.7}>
-                      <View style={[styles.checkSquare, isShippingEnabled && styles.checkSquareActive]}>
-                        {isShippingEnabled && (
-                          <MaterialCommunityIcons name="check" size={11} color="#fff" />
-                        )}
-                      </View>
-                      <Text style={styles.shippingCheckboxLabel}>Lieferung:</Text>
-                    </TouchableOpacity>
-                    {isShippingEnabled ? (
-                      <View style={styles.shippingInputWrap}>
-                        <TextInput
-                          style={styles.shippingInput}
-                          placeholder="0.00"
-                          placeholderTextColor="#999"
-                          keyboardType="decimal-pad"
-                          returnKeyType="done"
-                          selectTextOnFocus
-                          value={shippingCost}
-                          onChangeText={setShippingCost}
-                          onSubmitEditing={Keyboard.dismiss}
-                        />
-                        <Text style={styles.euroUnit}>€</Text>
-                      </View>
-                    ) : (
-                      <Text style={styles.summaryRowVal}>€0.00</Text>
-                    )}
-                  </View>
+                  {!selectedTable && (
+                    <View style={styles.summaryInlineCol}>
+                      <TouchableOpacity
+                        style={styles.shippingCheckboxRow}
+                        onPress={toggleShipping}
+                        activeOpacity={0.7}>
+                        <View style={[styles.checkSquare, isShippingEnabled && styles.checkSquareActive]}>
+                          {isShippingEnabled && (
+                            <MaterialCommunityIcons name="check" size={11} color="#fff" />
+                          )}
+                        </View>
+                        <Text style={styles.shippingCheckboxLabel}>{t('delivery')}:</Text>
+                      </TouchableOpacity>
+                      {isShippingEnabled ? (
+                        <View style={styles.shippingInputWrap}>
+                          <TextInput
+                            style={styles.shippingInput}
+                            placeholder="0.00"
+                            placeholderTextColor="#999"
+                            keyboardType="decimal-pad"
+                            returnKeyType="done"
+                            selectTextOnFocus
+                            value={shippingCost}
+                            onChangeText={setShippingCost}
+                            onSubmitEditing={Keyboard.dismiss}
+                          />
+                          <Text style={styles.euroUnit}>€</Text>
+                        </View>
+                      ) : (
+                        <Text style={styles.summaryRowVal}>€0.00</Text>
+                      )}
+                    </View>
+                  )}
                 </View>
-
-                {selectedTable && (
-                  <View style={styles.tableActionsRow}>
-                    <TouchableOpacity
-                      style={[styles.kitchenSlipActionBtn, isSendingKitchenSlip && styles.btnDisabled]}
-                      onPress={handlePrintKitchenSlip}
-                      disabled={isSendingKitchenSlip}
-                      activeOpacity={0.8}>
-                      {isSendingKitchenSlip ? (
-                        <ActivityIndicator size="small" color="#0f766e" />
-                      ) : (
-                        <>
-                          <MaterialCommunityIcons name="printer-outline" size={14} color="#0f766e" />
-                          <Text style={styles.kitchenSlipActionBtnText} numberOfLines={1}>Kitchen Slip</Text>
-                        </>
-                      )}
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[
-                        styles.tablePlaceOrderBtn,
-                        (isPlacingOrder || isInvalidDiscount || cartItems.length === 0) && styles.btnDisabled,
-                      ]}
-                      onPress={handlePlaceOrder}
-                      disabled={isPlacingOrder || isInvalidDiscount || cartItems.length === 0}
-                      activeOpacity={0.8}>
-                      {isPlacingOrder ? (
-                        <ActivityIndicator size="small" color="#ffffff" />
-                      ) : (
-                        <>
-                          <MaterialCommunityIcons name="check-circle-outline" size={14} color="#ffffff" />
-                          <Text style={styles.tablePlaceOrderBtnText} numberOfLines={1}>Place Order</Text>
-                        </>
-                      )}
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.splitOrderActionBtn, styles.tableActionHalfBtn]}
-                      onPress={openSplitOrderModal}
-                      activeOpacity={0.8}>
-                      <MaterialCommunityIcons name="call-split" size={14} color="#1d4ed8" />
-                      <Text style={styles.splitOrderActionBtnText} numberOfLines={1}>Split Order</Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
 
                 {/* Row 3: Payment Buttons & Grand Total */}
                 <View style={styles.summaryBottomRow}>
@@ -2650,7 +3294,7 @@ const NumpadScreen = ({ navigation }) => {
                         color={paymentType === 'cash' ? '#fff' : '#444'}
                       />
                       <Text style={[styles.paymentTypeBtnText, paymentType === 'cash' && styles.paymentTypeBtnTextActive]}>
-                        Cash
+                        {t('cash')}
                       </Text>
                     </TouchableOpacity>
                     <TouchableOpacity
@@ -2662,13 +3306,13 @@ const NumpadScreen = ({ navigation }) => {
                         color={paymentType === 'online' ? '#fff' : '#444'}
                       />
                       <Text style={[styles.paymentTypeBtnText, paymentType === 'online' && styles.paymentTypeBtnTextActive]}>
-                        Online
+                        {t('online')}
                       </Text>
                     </TouchableOpacity>
                   </View>
 
                   <View style={styles.grandTotalWrap}>
-                    <Text style={styles.grandTotalLabel}>Total: </Text>
+                    <Text style={styles.grandTotalLabel}>{t('total')}: </Text>
                     <Text style={styles.grandTotalVal}>€{grandTotal}</Text>
                   </View>
                 </View>
@@ -2693,7 +3337,7 @@ const NumpadScreen = ({ navigation }) => {
                     styles.categoryTabText,
                     activeCategory === null && styles.categoryTabTextActive,
                   ]}>
-                  Alle
+                  {t('all')}
                 </Text>
               </TouchableOpacity>
               {categoryTabs.map(cat => {
@@ -2719,7 +3363,7 @@ const NumpadScreen = ({ navigation }) => {
           <View style={styles.productGrid}>
             {displayedItems.length === 0 ? (
               <View style={styles.emptyProducts}>
-                <Text style={styles.emptyProductsText}>Keine Produkte gefunden</Text>
+                <Text style={styles.emptyProductsText}>{t('noProductsFound')}</Text>
               </View>
             ) : (
               <View style={styles.productRowsContainer}>
@@ -2744,34 +3388,24 @@ const NumpadScreen = ({ navigation }) => {
               </View>
             )}
           </View>
-
-          <View style={styles.catalogFooter}>
-            <TouchableOpacity
-              style={styles.backToNumpadBtn}
-              onPress={() => setIsFlipped(false)}>
-              <MaterialCommunityIcons name="dialpad" size={20} color="#fff" />
-              <Text style={styles.backToNumpadText}>Numpad</Text>
-            </TouchableOpacity>
-            <View style={styles.catalogTotalWrap}>
-              <Text style={styles.catalogCount}>{cartItems.length} Artikel</Text>
-              <Text style={styles.catalogTotal}>€{grandTotal}</Text>
-            </View>
-            <TouchableOpacity style={styles.catalogDeleteBtn} onPress={clearCart}>
-              <MaterialCommunityIcons name="trash-can-outline" size={20} color="#c00" />
-            </TouchableOpacity>
-          </View>
         </View>
       ) : (
         <>
           <View style={styles.inputBar}>
-            <View style={styles.inputPrefix}>
+            <TouchableOpacity
+              onPress={handleBackspace}
+              activeOpacity={0.7}
+              style={styles.inputPrefix}>
               <MaterialCommunityIcons name="undo" size={20} color="#444" />
               <Text style={styles.prefixNumber}>0</Text>
-            </View>
+            </TouchableOpacity>
             <View style={styles.inputField}>
               <Text style={styles.inputText}>{inputVal}</Text>
             </View>
-            <TouchableOpacity onPress={handleBackspace} style={styles.backspaceBtn}>
+            <TouchableOpacity
+              onPress={() => setInputVal('')}
+              activeOpacity={0.7}
+              style={styles.backspaceBtn}>
               <MaterialCommunityIcons name="close" size={25} color="red" />
             </TouchableOpacity>
           </View>
@@ -2794,35 +3428,85 @@ const NumpadScreen = ({ navigation }) => {
               </View>
             ))}
           </View>
-
-          <View style={styles.bottomBar}>
-            <TouchableOpacity
-              style={[styles.bottomBtn, styles.greenBtn, isPlacingOrder && styles.btnDisabled]}
-              onPress={handlePlaceOrder}
-              disabled={isPlacingOrder}
-              activeOpacity={0.7}>
-              {isPlacingOrder
-                ? <ActivityIndicator size="small" color="#fff" />
-                : <MaterialCommunityIcons name="cash-register" size={23} color="#fff" />
-              }
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.bottomBtn} onPress={clearCart}>
-              <MaterialCommunityIcons name="trash-can-outline" size={23} color="#444" />
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.bottomBtn}>
-              <MaterialCommunityIcons name="format-list-bulleted" size={23} color="#444" />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.bottomBtn}
-              onPress={() => setIsFlipped(true)}>
-              <MaterialCommunityIcons name="calculator-variant-outline" size={23} color="#444" />
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.bottomBtn, styles.greenBtn]} onPress={handleConfirmSKU}>
-              <MaterialCommunityIcons name="check" size={26} color="#fff" />
-            </TouchableOpacity>
-          </View>
         </>
       )}
+
+      {/* Persistent Bottom Action Bar (Kitchen Slip, Clear, Flip, Split Order, Place Order) */}
+      <View style={styles.bottomBar}>
+        <TouchableOpacity
+          style={[
+            styles.bottomBtn,
+            styles.kitchenBottomBtn,
+            (!selectedTable || isSendingKitchenSlip || cartItems.length === 0) && styles.btnDisabled,
+          ]}
+          onPress={handlePrintKitchenSlip}
+          disabled={!selectedTable || isSendingKitchenSlip || cartItems.length === 0}
+          activeOpacity={0.75}>
+          {isSendingKitchenSlip ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <>
+              <MaterialCommunityIcons name="printer-outline" size={20} color="#fff" />
+              <Text style={styles.bottomBtnWhiteLabel} numberOfLines={1}>
+                {t('kitchenSlip')}
+              </Text>
+            </>
+          )}
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.bottomBtn, cartItems.length === 0 && styles.btnDisabled]}
+          onPress={clearCart}
+          disabled={cartItems.length === 0}
+          activeOpacity={0.75}>
+          <MaterialCommunityIcons name="trash-can-outline" size={20} color="#dc2626" />
+          <Text style={[styles.bottomBtnLabel, { color: '#dc2626' }]} numberOfLines={1}>
+            {t('clear')}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.bottomBtn, isFlipped && styles.flipBottomBtnActive]}
+          onPress={() => setIsFlipped(prev => !prev)}
+          activeOpacity={0.75}>
+          <MaterialCommunityIcons name="swap-horizontal" size={21} color="#1565c0" />
+          <Text style={[styles.bottomBtnLabel, { color: '#1565c0' }]} numberOfLines={1}>
+            {isFlipped ? t('numpad') : t('flip')}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.bottomBtn, cartItems.length === 0 && styles.btnDisabled]}
+          onPress={openSplitOrderModal}
+          disabled={cartItems.length === 0}
+          activeOpacity={0.75}>
+          <MaterialCommunityIcons name="call-split" size={20} color="#1d4ed8" />
+          <Text style={[styles.bottomBtnLabel, { color: '#1d4ed8' }]} numberOfLines={1}>
+            {t('splitOrder')}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[
+            styles.bottomBtn,
+            styles.greenBtn,
+            (isPlacingOrder || isInvalidDiscount || cartItems.length === 0) && styles.btnDisabled,
+          ]}
+          onPress={handlePlaceOrder}
+          disabled={isPlacingOrder || isInvalidDiscount || cartItems.length === 0}
+          activeOpacity={0.75}>
+          {isPlacingOrder ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <>
+              <MaterialCommunityIcons name="check-circle-outline" size={20} color="#fff" />
+              <Text style={styles.bottomBtnWhiteLabel} numberOfLines={1}>
+                {t('placeOrder')}
+              </Text>
+            </>
+          )}
+        </TouchableOpacity>
+      </View>
 
       <Modal
         visible={modalVisible}
@@ -2944,7 +3628,7 @@ const NumpadScreen = ({ navigation }) => {
 
             <View style={styles.modalBottom}>
               <View>
-                <Text style={styles.summaryLabel}>Gesamtpreis</Text>
+                <Text style={styles.summaryLabel}>{t('totalPriceLabel')}</Text>
                 <Text style={styles.summaryPrice}>€{modalTotal}</Text>
               </View>
               <TouchableOpacity
@@ -2954,7 +3638,7 @@ const NumpadScreen = ({ navigation }) => {
                 ]}
                 activeOpacity={0.8}
                 onPress={confirmProductToCart}>
-                <Text style={styles.submitBtnText}>Add to Cart - €{modalTotal}</Text>
+                <Text style={styles.submitBtnText}>{t('addToCart')} - €{modalTotal}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -2986,7 +3670,28 @@ const NumpadScreen = ({ navigation }) => {
               showsVerticalScrollIndicator={true}>
               {(selectedDeal?.deal_items || []).map(item => {
                 const sel = dealSelections[item.item_id] || {};
-                const selProd = sel.prod;
+                const selProd = sel.prod || item.items_products?.[0] || null;
+                const dealTypeGroups = getNormalizedDealGroups(
+                  selProd?.types,
+                  'type_data',
+                  'type_id',
+                );
+                const dealDressingGroups = getNormalizedDealGroups(
+                  selProd?.dressing || selProd?.dressings,
+                  'dressing_data',
+                  'dressing_id',
+                );
+                const dealAddonGroups = getNormalizedDealGroups(
+                  selProd?.addons,
+                  'ao_data',
+                  'ao_id',
+                );
+                const freeLimit = parseInt(item.num_of_free_items, 10) || 0;
+                const freeMap = computeDealAddonFreeMap(
+                  sel.addons || {},
+                  sel.addonOrder || [],
+                  freeLimit,
+                );
                 return (
                   <View key={item.item_id} style={styles.dealSectionBlock}>
                     <Text style={styles.dealSectionTitle}>{item.item_title}</Text>
@@ -3012,28 +3717,28 @@ const NumpadScreen = ({ navigation }) => {
                       </Text>
                     )}
 
-                    {(selProd?.types || []).map(typeGroup => (
+                    {dealTypeGroups.map(typeGroup => (
                       typeGroup.type_data?.length > 0 && (
                         <View key={typeGroup.type_id} style={styles.dealSubSection}>
                           <Text style={styles.dealSubSectionTitle}>
                             {typeGroup.type_title || 'Types'}
                             <Text style={styles.requiredStar}> * (Pflicht)</Text>
                           </Text>
-                          {typeGroup.type_data.map(t => (
+                          {typeGroup.type_data.map(tp => (
                             <TouchableOpacity
-                              key={t.ts_id}
+                              key={tp.ts_id}
                               style={styles.optionItem}
                               activeOpacity={0.7}
-                              onPress={() => setDealItemType(item.item_id, t)}>
+                              onPress={() => setDealItemType(item.item_id, tp)}>
                               <View style={styles.radioBorder}>
-                                {sel.type?.ts_id === t.ts_id && (
+                                {sel.type?.ts_id === tp.ts_id && (
                                   <View style={styles.radioDot} />
                                 )}
                               </View>
-                              <Text style={styles.optionLabel}>{t.ts_name}</Text>
-                              {parseFloat(t.price) > 0 && (
+                              <Text style={styles.optionLabel}>{tp.ts_name}</Text>
+                              {parseFloat(tp.price) > 0 && (
                                 <Text style={styles.optionCharge}>
-                                  +€{parseFloat(t.price).toFixed(2)}
+                                  +€{parseFloat(tp.price).toFixed(2)}
                                 </Text>
                               )}
                             </TouchableOpacity>
@@ -3042,53 +3747,66 @@ const NumpadScreen = ({ navigation }) => {
                       )
                     ))}
 
-                    {(selProd?.dressing || []).map(dressingGroup => (
+                    {dealDressingGroups.map(dressingGroup => (
                       dressingGroup.dressing_data?.length > 0 && (
                         <View key={dressingGroup.dressing_id} style={styles.dealSubSection}>
                           <Text style={styles.dealSubSectionTitle}>
                             {dressingGroup.dressing_title || 'Dressing'}
                           </Text>
-                          {dressingGroup.dressing_data.map(d => (
-                            <TouchableOpacity
-                              key={d.ds_id}
-                              style={styles.optionItem}
-                              activeOpacity={0.7}
-                              onPress={() => setDealItemDressing(item.item_id, d)}>
-                              <View style={styles.radioBorder}>
-                                {sel.dressing?.ds_id === d.ds_id && (
-                                  <View style={styles.radioDot} />
+                          {dressingGroup.dressing_data.map(d => {
+                            const isDressingSelected = (sel.dressings || []).some(
+                              dItem => dItem.ds_id === d.ds_id,
+                            );
+                            return (
+                              <TouchableOpacity
+                                key={d.ds_id}
+                                style={styles.optionItem}
+                                activeOpacity={0.7}
+                                onPress={() => setDealItemDressing(item.item_id, d)}>
+                                <View style={styles.radioBorder}>
+                                  {isDressingSelected && (
+                                    <View style={styles.radioDot} />
+                                  )}
+                                </View>
+                                <Text style={styles.optionLabel}>{d.dressing_name}</Text>
+                                {parseFloat(d.price) > 0 && (
+                                  <Text style={styles.optionCharge}>
+                                    +€{parseFloat(d.price).toFixed(2)}
+                                  </Text>
                                 )}
-                              </View>
-                              <Text style={styles.optionLabel}>{d.dressing_name}</Text>
-                              {parseFloat(d.price) > 0 && (
-                                <Text style={styles.optionCharge}>
-                                  +€{parseFloat(d.price).toFixed(2)}
-                                </Text>
-                              )}
-                            </TouchableOpacity>
-                          ))}
+                              </TouchableOpacity>
+                            );
+                          })}
                         </View>
                       )
                     ))}
 
-                    {(selProd?.addons || []).map(addonGroup => (
+                    {dealAddonGroups.map(addonGroup => (
                       addonGroup.ao_data?.length > 0 && (
                         <View key={addonGroup.ao_id} style={styles.dealSubSection}>
                           <View style={styles.dealAddonHeaderRow}>
                             <Text style={styles.dealSubSectionTitle}>
                               {addonGroup.ao_title || 'Addons'}
                             </Text>
-                            {parseInt(item.num_of_free_items, 10) > 0 && (
+                            {freeLimit > 0 && (
                               <View style={styles.freeItemsBadge}>
                                 <Text style={styles.freeItemsBadgeText}>
-                                  {item.num_of_free_items} FREE
+                                  {freeLimit} FREE
                                 </Text>
                               </View>
                             )}
                           </View>
                           {addonGroup.ao_data.map(a => {
                             const curQty = (sel.addons && sel.addons[a.as_id]?.quantity) || 0;
-                            const isFree = String(a.isFreeInDeal) === '1' || a.isFreeInDeal === 1;
+                            const freeQtyForThis = freeMap[a.as_id] || 0;
+                            const isFree =
+                              freeQtyForThis > 0 ||
+                              String(a.isFreeInDeal) === '1' ||
+                              a.isFreeInDeal === 1;
+                            const freeLabel =
+                              freeQtyForThis > 0 && freeQtyForThis < curQty
+                                ? `${freeQtyForThis} FREE`
+                                : 'FREE';
                             return (
                               <View key={a.as_id} style={styles.dealAddonRow}>
                                 <View style={styles.dealAddonLabelWrap}>
@@ -3096,7 +3814,7 @@ const NumpadScreen = ({ navigation }) => {
                                     <Text style={styles.optionLabel}>{a.as_name}</Text>
                                     {isFree && (
                                       <View style={styles.freeBadgePill}>
-                                        <Text style={styles.freeBadgePillText}>FREE</Text>
+                                        <Text style={styles.freeBadgePillText}>{freeLabel}</Text>
                                       </View>
                                     )}
                                   </View>
@@ -3132,7 +3850,7 @@ const NumpadScreen = ({ navigation }) => {
 
             <View style={styles.modalBottom}>
               <View>
-                <Text style={styles.summaryLabel}>Gesamtpreis</Text>
+                <Text style={styles.summaryLabel}>{t('totalPriceLabel')}</Text>
                 <Text style={styles.summaryPrice}>€{calculateDealTotal}</Text>
               </View>
               <TouchableOpacity
@@ -3142,7 +3860,7 @@ const NumpadScreen = ({ navigation }) => {
                 ]}
                 activeOpacity={0.8}
                 onPress={confirmDealToCart}>
-                <Text style={styles.submitBtnText}>Add to Cart - €{calculateDealTotal}</Text>
+                <Text style={styles.submitBtnText}>{t('addToCart')} - €{calculateDealTotal}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -3161,7 +3879,7 @@ const NumpadScreen = ({ navigation }) => {
           style={styles.orderDetailsBackdrop}>
           <View style={styles.orderDetailsSheet}>
             <View style={styles.orderDetailsHeader}>
-              <Text style={styles.orderDetailsTitle}>Order Details</Text>
+              <Text style={styles.orderDetailsTitle}>{t('orderDetails')}</Text>
               <TouchableOpacity
                 style={styles.orderDetailsCloseBtn}
                 onPress={() => setOrderDetailsVisible(false)}
@@ -3237,7 +3955,7 @@ const NumpadScreen = ({ navigation }) => {
                   <MaterialCommunityIcons name="magnify" size={18} color="#94a3b8" />
                   <TextInput
                     style={styles.userSearchInput}
-                    placeholder="Name oder Telefon suchen..."
+                    placeholder={t('searchNameOrPhone')}
                     placeholderTextColor="#94a3b8"
                     value={userSearchQuery}
                     onChangeText={setUserSearchQuery}
@@ -3288,7 +4006,7 @@ const NumpadScreen = ({ navigation }) => {
                   ))}
                   {filteredUsers.length === 0 && (
                     <Text style={styles.dropdownPickerEmpty}>
-                      {userSearchQuery.trim() ? 'Kein Treffer gefunden' : 'Keine Benutzer gefunden'}
+                      {userSearchQuery.trim() ? t('noMatchFound') : t('noUsersFound')}
                     </Text>
                   )}
                 </ScrollView>
@@ -3304,7 +4022,7 @@ const NumpadScreen = ({ navigation }) => {
                     if (areaPickerVisible) {setAreaSearchQuery('');}
                   }}>
                   <Text style={styles.formDropdownText} numberOfLines={1}>
-                    {selectedArea ? selectedArea.postal_code : 'Select area...'}
+                    {selectedArea ? selectedArea.postal_code : t('searchPostalOrCity')}
                   </Text>
                   <MaterialCommunityIcons name="unfold-more-horizontal" size={20} color="#666" />
                 </TouchableOpacity>
@@ -3315,7 +4033,7 @@ const NumpadScreen = ({ navigation }) => {
                       <MaterialCommunityIcons name="magnify" size={18} color="#94a3b8" />
                       <TextInput
                         style={styles.userSearchInput}
-                        placeholder="PLZ oder Ort suchen..."
+                        placeholder={t('searchPostalOrCity')}
                         placeholderTextColor="#94a3b8"
                         value={areaSearchQuery}
                         onChangeText={setAreaSearchQuery}
@@ -3341,7 +4059,7 @@ const NumpadScreen = ({ navigation }) => {
                       ))}
                       {filteredAreas.length === 0 && (
                         <Text style={styles.dropdownPickerEmpty}>
-                          {areaSearchQuery.trim() ? 'Kein Treffer gefunden' : 'Keine Bereiche gefunden'}
+                          {areaSearchQuery.trim() ? t('noMatchFound') : t('noAreasFound')}
                         </Text>
                       )}
                     </ScrollView>
@@ -3351,7 +4069,7 @@ const NumpadScreen = ({ navigation }) => {
                 <View style={styles.streetInputWrap}>
                   <TextInput
                     style={styles.formInput}
-                    placeholder="Search streets..."
+                    placeholder={t('searchStreets')}
                     placeholderTextColor="#999"
                     value={streetQuery}
                     onChangeText={handleStreetSearch}
@@ -3379,7 +4097,7 @@ const NumpadScreen = ({ navigation }) => {
 
                 <TextInput
                   style={styles.formInput}
-                  placeholder="House No"
+                  placeholder={t('houseNo')}
                   placeholderTextColor="#999"
                   value={houseNo}
                   onChangeText={setHouseNo}
@@ -3387,23 +4105,12 @@ const NumpadScreen = ({ navigation }) => {
               </>
             )}
 
-            <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+            <View style={{ marginTop: 16 }}>
               <TouchableOpacity
-                style={[styles.orderDetailsSaveBtn, { flex: 1, backgroundColor: '#757575', marginTop: 0 }]}
+                style={[styles.orderDetailsSaveBtn, { backgroundColor: '#16a34a', marginTop: 0 }]}
                 onPress={() => setOrderDetailsVisible(false)}>
-                <Text style={styles.orderDetailsSaveBtnText}>Fertig</Text>
+                <Text style={styles.orderDetailsSaveBtnText}>{t('done')}</Text>
               </TouchableOpacity>
-              {cartItems.length > 0 && (
-                <TouchableOpacity
-                  style={[styles.orderDetailsSaveBtn, { flex: 1, backgroundColor: '#4caf50', marginTop: 0 }, isPlacingOrder && styles.btnDisabled]}
-                  onPress={handlePlaceOrder}
-                  disabled={isPlacingOrder}>
-                  {isPlacingOrder
-                    ? <ActivityIndicator size="small" color="#fff" />
-                    : <Text style={styles.orderDetailsSaveBtnText}>Place Order</Text>
-                  }
-                </TouchableOpacity>
-              )}
             </View>
           </View>
         </KeyboardAvoidingView>
@@ -3419,7 +4126,7 @@ const NumpadScreen = ({ navigation }) => {
         <View style={styles.tablesModalBackdrop}>
           <View style={styles.tablesModalSheet}>
             <View style={styles.tablesModalHeader}>
-              <Text style={styles.tablesModalTitle}>Tables</Text>
+              <Text style={styles.tablesModalTitle}>{t('tables')}</Text>
               <View style={styles.tablesHeaderActions}>
                 <TouchableOpacity
                   style={styles.tablesRefreshBtn}
@@ -3445,7 +4152,7 @@ const NumpadScreen = ({ navigation }) => {
                 {tables.map(tbl => renderTableCard(tbl))}
                 {tables.length === 0 && (
                   <View style={styles.tablesEmptyWrap}>
-                    <Text style={styles.tablesEmptyText}>Keine Tische gefunden</Text>
+                    <Text style={styles.tablesEmptyText}>{t('noTablesFound')}</Text>
                   </View>
                 )}
               </ScrollView>
@@ -3462,18 +4169,21 @@ const NumpadScreen = ({ navigation }) => {
         statusBarTranslucent
         onRequestClose={() => setPriceDialog({ visible: false, item: null, price: '' })}>
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.priceModalBackdrop}>
           <View style={styles.priceModalBox}>
             <View style={styles.priceModalHeader}>
               <View style={styles.priceModalTitleWrap}>
-                <Text style={styles.priceModalTitle}>Preis bearbeiten</Text>
+                <Text style={styles.priceModalTitle}>{t('editPrice')}</Text>
                 <Text style={styles.priceModalSubtitle} numberOfLines={1}>
-                  {priceDialog.item?.product?.name || priceDialog.item?.deal_name || 'Artikel'}
+                  {priceDialog.item?.product?.name || priceDialog.item?.deal_name || t('articleFallback')}
                 </Text>
               </View>
               <TouchableOpacity
-                onPress={() => setPriceDialog({ visible: false, item: null, price: '' })}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setPriceDialog({ visible: false, item: null, price: '' });
+                }}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                 <MaterialCommunityIcons name="close" size={20} color="#64748b" />
               </TouchableOpacity>
@@ -3484,7 +4194,6 @@ const NumpadScreen = ({ navigation }) => {
               <TextInput
                 style={styles.priceModalInput}
                 keyboardType="decimal-pad"
-                autoFocus
                 selectTextOnFocus
                 value={priceDialog.price}
                 onChangeText={text => setPriceDialog(prev => ({ ...prev, price: text }))}
@@ -3496,13 +4205,16 @@ const NumpadScreen = ({ navigation }) => {
             <View style={styles.priceModalActions}>
               <TouchableOpacity
                 style={styles.priceModalCancelBtn}
-                onPress={() => setPriceDialog({ visible: false, item: null, price: '' })}>
-                <Text style={styles.priceModalCancelText}>Abbrechen</Text>
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setPriceDialog({ visible: false, item: null, price: '' });
+                }}>
+                <Text style={styles.priceModalCancelText}>{t('cancel')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.priceModalSaveBtn}
                 onPress={handlePriceUpdate}>
-                <Text style={styles.priceModalSaveText}>Speichern</Text>
+                <Text style={styles.priceModalSaveText}>{t('save')}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -3522,10 +4234,10 @@ const NumpadScreen = ({ navigation }) => {
               <View style={styles.splitModalTitleWrap}>
                 <View style={styles.splitTitleRow}>
                   <MaterialCommunityIcons name="call-split" size={20} color="#1d4ed8" />
-                  <Text style={styles.splitModalTitle}>Split Order</Text>
+                  <Text style={styles.splitModalTitle}>{t('splitOrder')}</Text>
                 </View>
                 <Text style={styles.splitModalSubtitle}>
-                  {selectedTable ? `Tisch: ${selectedTable.table_name}` : 'Warenkorb aufteilen'}
+                  {selectedTable ? `${t('tablePrefix')}: ${selectedTable.table_name}` : t('splitCartTitle')}
                 </Text>
               </View>
               <TouchableOpacity
@@ -3569,7 +4281,7 @@ const NumpadScreen = ({ navigation }) => {
                         </Text>
                       </View>
                       <View style={styles.splitItemSubtotalWrap}>
-                        <Text style={styles.splitItemSubtotalLabel}>Split Betrag:</Text>
+                        <Text style={styles.splitItemSubtotalLabel}>{t('splitAmount')}</Text>
                         <Text style={styles.splitItemSubtotalVal}>€{splitSubtotal}</Text>
                       </View>
                     </View>
@@ -3640,7 +4352,7 @@ const NumpadScreen = ({ navigation }) => {
             <View style={styles.splitModalFooter}>
               {/* Payment Type Selection */}
               <View style={styles.splitPaymentRow}>
-                <Text style={styles.splitPaymentLabel}>Zahlungsart:</Text>
+                <Text style={styles.splitPaymentLabel}>{t('paymentMethod')}</Text>
                 <View style={styles.splitPaymentBtns}>
                   <TouchableOpacity
                     style={[styles.splitPaymentBtn, splitPaymentType === 'cash' && styles.splitPaymentBtnActive]}
@@ -3672,11 +4384,11 @@ const NumpadScreen = ({ navigation }) => {
               {/* Tax & Total */}
               <View style={styles.splitSummaryRow}>
                 <View style={styles.splitTaxCol}>
-                  <Text style={styles.splitTaxText}>MwSt. (7%): €{splitNettoTotal}</Text>
-                  <Text style={styles.splitTaxText}>MwSt. (19%): €{splitMettoTotal}</Text>
+                  <Text style={styles.splitTaxText}>{t('vat7')} €{splitNettoTotal}</Text>
+                  <Text style={styles.splitTaxText}>{t('vat19')} €{splitMettoTotal}</Text>
                 </View>
                 <View style={styles.splitTotalCol}>
-                  <Text style={styles.splitTotalLabel}>Split Total:</Text>
+                  <Text style={styles.splitTotalLabel}>{t('splitTotal')}</Text>
                   <Text style={styles.splitTotalVal}>€{splitTotal.toFixed(2)}</Text>
                 </View>
               </View>
@@ -3695,7 +4407,7 @@ const NumpadScreen = ({ navigation }) => {
                   <>
                     <MaterialCommunityIcons name="check-circle-outline" size={18} color="#fff" />
                     <Text style={styles.splitSubmitBtnText}>
-                      Teilbestellung aufgeben • €{splitTotal.toFixed(2)}
+                      {t('placeSplitOrder')} • €{splitTotal.toFixed(2)}
                     </Text>
                   </>
                 )}
@@ -3704,6 +4416,10 @@ const NumpadScreen = ({ navigation }) => {
           </View>
         </View>
       </Modal>
+      <LogoutModal
+        modalVisible={logoutModalVisible}
+        setModalVisible={() => setLogoutModalVisible(false)}
+      />
     </SafeAreaView>
   );
 };
@@ -3762,6 +4478,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+  },
+  headerRightWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  headerLogoutBtn: {
+    padding: 4,
+    borderRadius: 6,
+    backgroundColor: '#fee2e2',
   },
   headerItemText: {
     fontSize: 14,
@@ -3851,6 +4577,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  tableItemCheckbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 5,
+    borderWidth: 1.8,
+    borderColor: '#94a3b8',
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tableItemCheckboxActive: {
+    backgroundColor: '#16a34a',
+    borderColor: '#16a34a',
   },
   cartItemThumb: {
     width: 32,
@@ -4248,31 +4988,52 @@ const styles = StyleSheet.create({
     color: '#444',
     marginTop: 1,
   },
-  flipActionCell: {
-    backgroundColor: '#e3f2fd',
+  confirmSkuCell: {
+    backgroundColor: '#dcfce7',
   },
-  flipActionLabel: {
+  confirmSkuLabel: {
     fontSize: 10,
     fontWeight: '700',
-    color: '#1565c0',
+    color: '#16a34a',
     marginTop: 1,
   },
   bottomBar: {
     flexDirection: 'row',
-    backgroundColor: '#e0e0e0',
+    backgroundColor: '#f1f5f9',
     borderTopWidth: 1,
-    borderColor: '#bbb',
+    borderColor: '#cbd5e1',
   },
   bottomBtn: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 9,
+    paddingVertical: 8,
+    paddingHorizontal: 2,
     borderRightWidth: 1,
-    borderColor: '#ccc',
+    borderColor: '#cbd5e1',
+    gap: 2,
+  },
+  kitchenBottomBtn: {
+    backgroundColor: '#0f766e',
+  },
+  flipBottomBtnActive: {
+    backgroundColor: '#dbeafe',
+  },
+  bottomBtnLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#334155',
+    textAlign: 'center',
+  },
+  bottomBtnWhiteLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#ffffff',
+    textAlign: 'center',
   },
   greenBtn: {
-    backgroundColor: '#5cb85c',
+    backgroundColor: '#16a34a',
+    borderRightWidth: 0,
   },
   btnDisabled: {
     opacity: 0.6,
@@ -4361,14 +5122,61 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-end',
   },
   catalogFooter: {
+    backgroundColor: '#e8ecf2',
+    borderTopWidth: 1,
+    borderColor: '#cbd5e1',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  catalogFooterTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#e0e0e0',
-    borderTopWidth: 1,
-    borderColor: '#bbb',
+  },
+  catalogActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  flipPlaceOrderBtn: {
+    flex: 1.4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#16A34A',
+    paddingVertical: 10,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    borderRadius: 8,
+    elevation: 4,
+    shadowColor: '#16A34A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.35,
+    shadowRadius: 4,
+  },
+  flipPlaceOrderBtnText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  flipSplitOrderBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1.5,
+    borderColor: '#1d4ed8',
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+  },
+  flipSplitOrderBtnText: {
+    color: '#1d4ed8',
+    fontSize: 12,
+    fontWeight: '700',
   },
   backToNumpadBtn: {
     flexDirection: 'row',

@@ -1,5 +1,6 @@
 import React from 'react';
-import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Image, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import Toast from 'react-native-simple-toast';
 import { scale } from 'react-native-size-matters';
 import { Colors } from '../../important/Colors';
 import { imageUrl } from '../../important/Urls';
@@ -7,6 +8,7 @@ import DefaultImg from '../assets/tab/deal.jpg';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import LinearGradient from 'react-native-linear-gradient';
 import { PoppinsFont } from '../Constants/fonts';
+import { useLanguage } from '../Localization/LanguageContext';
 
 export const ListComponent = ({
   item,
@@ -15,18 +17,41 @@ export const ListComponent = ({
   onMapPress = null,
   onActionPress = null,
 }) => {
+  const { t } = useLanguage();
   const productImg = item?.order_details?.product?.[0]?.product_details?.img;
   const dealImg = item?.order_details?.deals?.[0]?.deal_details?.deal_image;
 
   const productName = item?.order_details?.product?.[0]?.product_name;
   const dealName = item?.order_details?.deals?.[0]?.deal_details?.deal_name;
 
-  const custName = item?.userDetails?.name;
-  let phone = item?.userDetails?.phone;
+  const custName = item?.userDetails?.name || item?.customer_name || '';
+  const rawPhone =
+    item?.userDetails?.phone ||
+    item?.user_phone ||
+    item?.phone ||
+    item?.contact ||
+    item?.shipping_phone ||
+    item?.Shipping_phone ||
+    '';
+  let phone = rawPhone;
 
   if (phone) {
    phone = phone.replace(/^\+49/, '');
   }
+  const dialNumber = rawPhone
+    ? (String(rawPhone).trim().startsWith('+')
+        ? String(rawPhone).trim().replace(/\s+/g, '')
+        : `+49${String(rawPhone).trim().replace(/\s+/g, '')}`)
+    : '';
+  const handleCallPress = () => {
+    if (!dialNumber) {
+      Toast.show(t('phoneNotAvailable'), Toast.SHORT);
+      return;
+    }
+    Linking.openURL(`tel:${dialNumber}`).catch(err =>
+      console.error('Error opening dialer:', err),
+    );
+  };
   const image_Url = productImg || dealImg;
   const pro_names = productName || dealName;
 
@@ -122,22 +147,22 @@ export const ListComponent = ({
                 {item?.Shipping_address_2 ? ` - ${item.Shipping_address_2}` : ''}
               </Text>
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <Text
-                  style={{
-                    fontSize: scale(14),
-                    color: Colors.textBlue,
-                  }}>{`€${item.order_total_price}`}</Text>
-                <Text
-                  style={{
-                    marginLeft: 10,
-                    fontSize: scale(14),
-                    color: Colors.textBlue,
-                  }}>{`Order #: ${item.id}`}</Text>
-              </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
+              <Text
+                style={{
+                  fontSize: scale(14),
+                  color: Colors.textBlue,
+                }}>{`€${item.order_total_price}`}</Text>
+              <Text
+                style={{
+                  marginLeft: 10,
+                  fontSize: scale(14),
+                  color: Colors.textBlue,
+                }}>{`Order #: ${item.id}`}</Text>
+            </View>
 
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            {(showStatus || !!dialNumber || !!onMapPress || !!onActionPress) && (
+              <View style={styles.actionsRow}>
                 {showStatus && !!item?.status && (
                   <View style={styles.statusBadge}>
                     <Text style={styles.statusBadgeText}>
@@ -145,6 +170,17 @@ export const ListComponent = ({
                     </Text>
                   </View>
                 )}
+                <TouchableOpacity
+                  onPress={handleCallPress}
+                  activeOpacity={0.75}
+                  style={[styles.callBtn, !dialNumber && styles.callBtnDisabled]}>
+                  <Ionicons
+                    name="call-outline"
+                    size={scale(12)}
+                    color={Colors.white}
+                  />
+                  <Text style={styles.callBtnText}>{t('call')}</Text>
+                </TouchableOpacity>
                 {!!onMapPress && (
                   <TouchableOpacity
                     onPress={onMapPress}
@@ -155,7 +191,7 @@ export const ListComponent = ({
                       size={scale(12)}
                       color={Colors.white}
                     />
-                    <Text style={styles.mapBtnText}>Map</Text>
+                    <Text style={styles.mapBtnText}>{t('map')}</Text>
                   </TouchableOpacity>
                 )}
                 {!!onActionPress && (
@@ -172,7 +208,7 @@ export const ListComponent = ({
                   </TouchableOpacity>
                 )}
               </View>
-            </View>
+            )}
 
           </View>
         </View>
@@ -250,6 +286,14 @@ const styles = StyleSheet.create({
   pro_text: {
     fontSize: 10,
   },
+  actionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+    marginBottom: 4,
+  },
   statusBadge: {
     backgroundColor: '#FFF3E0',
     borderWidth: 1,
@@ -273,6 +317,23 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   mapBtnText: {
+    fontSize: scale(10),
+    fontFamily: PoppinsFont.Poppins600,
+    color: Colors.white,
+  },
+  callBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#16A34A',
+    paddingHorizontal: scale(8),
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  callBtnDisabled: {
+    backgroundColor: '#9CA3AF',
+  },
+  callBtnText: {
     fontSize: scale(10),
     fontFamily: PoppinsFont.Poppins600,
     color: Colors.white,

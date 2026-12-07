@@ -15,11 +15,13 @@ import { Camera, useCameraDevice, useCodeScanner } from 'react-native-vision-cam
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import Toast from 'react-native-toast-message';
 import { Colors } from '../../../important/Colors';
+import { useLanguage } from '../../Localization/LanguageContext';
 
 const { width } = Dimensions.get('window');
 const BASE_URL = 'https://foodola.foodola.shop/Laravel/api/';
 
 const InventoryScanner = () => {
+    const { t } = useLanguage();
     const [isScannerActive, setIsScannerActive] = useState(false);
     const [scannedProducts, setScannedProducts] = useState([]);
     const [quantities, setQuantities] = useState({});
@@ -497,7 +499,7 @@ const InventoryScanner = () => {
         return (
             <View style={styles.centerContainer}>
                 <Icon name="camera-alt" size={80} color="#999" />
-                <Text style={styles.errorText}>Camera device not found</Text>
+                <Text style={styles.errorText}>{t('cameraNotFound')}</Text>
             </View>
         );
     }
@@ -508,9 +510,9 @@ const InventoryScanner = () => {
                 {/* Header */}
                 <View style={styles.header}>
                     <View>
-                        <Text style={styles.headerTitle}>Inventory Scanner</Text>
+                        <Text style={styles.headerTitle}>{t('inventoryScanner')}</Text>
                         <Text style={styles.headerCount}>
-                            {scannedProducts.length} product{scannedProducts.length !== 1 ? 's' : ''} scanned
+                            {t('productsScannedCount', { count: scannedProducts.length })}
                         </Text>
                     </View>
                     <TouchableOpacity
@@ -523,7 +525,7 @@ const InventoryScanner = () => {
                         disabled={loading || apiLoading}
                     >
                         <Icon name="qr-code-scanner" size={24} color="#FFF" />
-                        <Text style={styles.scanButtonText}>Scan</Text>
+                        <Text style={styles.scanButtonText}>{t('scan')}</Text>
                     </TouchableOpacity>
                 </View>
                 {/* <TouchableOpacity onPress={handleProductScan}><Text style={{ color: '#000' }}>hdbfhfb</Text></TouchableOpacity> */}
@@ -555,14 +557,14 @@ const InventoryScanner = () => {
                                 <View style={styles.cornerBR} />
                             </View>
                             <Text style={styles.scannerHint}>
-                                Place QR code inside the frame
+                                {t('placeQrInFrame')}
                             </Text>
 
                             {/* Show scanned count */}
                             <View style={styles.scannedCountContainer}>
                                 <Icon name="check-circle" size={20} color="#4CAF50" />
                                 <Text style={styles.scannedCountText}>
-                                    {scannedProducts.length} products scanned
+                                    {t('productsScannedCount', { count: scannedProducts.length })}
                                 </Text>
                             </View>
                         </View>
@@ -582,7 +584,7 @@ const InventoryScanner = () => {
                         {apiLoading && (
                             <View style={styles.processingOverlay}>
                                 <ActivityIndicator size="large" color={Colors.primary} />
-                                <Text style={styles.processingText}>Fetching product...</Text>
+                                <Text style={styles.processingText}>{t('fetchingProduct')}</Text>
                             </View>
                         )}
                     </View>
@@ -604,7 +606,7 @@ const InventoryScanner = () => {
                             >
                                 <Icon name="check-circle" size={24} color="#FFF" />
                                 <Text style={styles.submitButtonText}>
-                                    {loading ? 'Submitting...' : `Submit (${scannedProducts.length})`}
+                                    {loading ? t('submitting') : t('submitCount', { count: scannedProducts.length })}
                                 </Text>
                             </TouchableOpacity>
                         }
@@ -612,9 +614,9 @@ const InventoryScanner = () => {
                 ) : (
                     <View style={styles.emptyContainer}>
                         <Icon name="inbox" size={120} color="#E0E0E0" />
-                        <Text style={styles.emptyText}>No products scanned yet</Text>
+                        <Text style={styles.emptyText}>{t('noProductsScannedYet')}</Text>
                         <Text style={styles.emptySubText}>
-                            Tap the Scan button to start scanning QR codes
+                            {t('tapScanToStart')}
                         </Text>
                     </View>
                 )}

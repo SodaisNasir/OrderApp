@@ -5,9 +5,21 @@
 // import { KitchenTabs } from './Orders';
 
 import { useSelector } from "react-redux";
+import { createStackNavigator } from "@react-navigation/stack";
 import { AuthNavigator } from "./Auth";
 import { KitchenTabs } from "./Orders";
 import { RiderTabs } from "./Rider";
+import NumpadScreen from "../Screens/Orders/NumpadScreen";
+
+const PosStack = createStackNavigator();
+
+const PosNavigator = () => {
+    return (
+        <PosStack.Navigator screenOptions={{ headerShown: false }}>
+            <PosStack.Screen name="Numpad" component={NumpadScreen} />
+        </PosStack.Navigator>
+    );
+};
 
 // import { RiderTabs } from './Rider';
 // export const Navigator = () => {
@@ -65,9 +77,9 @@ export const Navigator = () => {
         return <AuthNavigator />;
     }
 
-  
-    if (user?.role_id == 1) {
-        return <KitchenTabs />;
+    // POS Only User (role_id === 4)
+    if (user?.role_id == 4) {
+        return <PosNavigator />;
     }
 
     // Rider User
@@ -75,5 +87,5 @@ export const Navigator = () => {
         return <RiderTabs />;
     }
 
-    return null;
+    return <KitchenTabs />;
 };

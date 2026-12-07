@@ -13,9 +13,10 @@ import { moderateScale, scale, verticalScale } from 'react-native-size-matters';
 import CustomButton from '../../Components/CustomButton';
 import { useDispatch } from 'react-redux';
 import { getBaseUrlAPI, Login } from '../../Redux/Reducers/Actions';
+import { useLanguage } from '../../Localization/LanguageContext';
 
 const LoginScreen = () => {
-
+  const { t } = useLanguage();
   const dispatch = useDispatch();
 
   const [loader, setLoader] = useState(false);
@@ -126,7 +127,7 @@ const LoginScreen = () => {
     <View style={styles.container}>
       <View style={styles.card}>
         <View style={styles.titleText}>
-          <Text style={styles.title}>Login</Text>
+          <Text style={styles.title}>{t('login')}</Text>
         </View>
 
         {/* Company Email */}
@@ -143,7 +144,7 @@ const LoginScreen = () => {
                 message: 'Email is not valid',
               },
             }}
-            placeholder="Company Email Address"
+            placeholder={t('enterEmail')}
           />
           {errors.email && (
             <Text style={{ color: Colors.buttongrad1 }}>
@@ -171,7 +172,7 @@ const LoginScreen = () => {
               },
             }}
             restyle={{ width: '90%' }}
-            placeholder="Password"
+            placeholder={t('enterPassword')}
             maxLength={20}
             placeholderTextColor={'#32323266'}
           />
@@ -249,7 +250,7 @@ const LoginScreen = () => {
         <CustomButton
           onPress={handleSubmit(handleLogin)}
           loader={loader}
-          title="Log In"
+          title={t('login')}
         />
       </View>
     </View>
