@@ -218,5 +218,20 @@
   "kitchenSlipErrorMsg": "Could not send kitchen slip.",
   "selectKitchenSlipItemMsg": "Please select at least one item for the kitchen slip.",
   "selectSplitItemMsg": "Please select at least one item to split.",
-  "invalidServerResponse": "Invalid server response (Status {{status}})."
+  "invalidServerResponse": "Invalid server response (Status {{status}}).",
+  "nfcPay": "NFC Pay",
+  "tapToPayTitle": "Tap to Pay (NFC)",
+  "tapToPayConnecting": "Connecting to Stripe Terminal...",
+  "tapToPayReady": "Tap contactless card or phone on device",
+  "tapToPayProcessing": "Processing payment...",
+  "tapToPaySuccess": "Payment approved!",
+  "tapToPayFailed": "NFC payment failed.",
+  "tapToPayRetry": "Retry",
+  "tapToPaySimulated": "Simulated Reader (Dev)",
+  "addTipTitle": "Add Tip",
+  "tipOptionalMsg": "Tip is optional. Enter a tip amount or tap Skip.",
+  "enterValidTipMsg": "Please enter a valid tip amount or tap Skip.",
+  "tipButton": "Tip",
+  "skipTip": "Skip",
+  "tipLabel": "Tip"
 }

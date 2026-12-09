@@ -218,5 +218,20 @@
   "kitchenSlipErrorMsg": "Küchenbon konnte nicht gesendet werden.",
   "selectKitchenSlipItemMsg": "Bitte wählen Sie mindestens einen Artikel für den Küchenbon aus.",
   "selectSplitItemMsg": "Bitte wählen Sie mindestens einen Artikel zum Teilen aus.",
-  "invalidServerResponse": "Server-Antwort ungültig (Status {{status}})."
+  "invalidServerResponse": "Server-Antwort ungültig (Status {{status}}).",
+  "nfcPay": "NFC Pay",
+  "tapToPayTitle": "Tap to Pay (NFC)",
+  "tapToPayConnecting": "Verbindung zu Stripe Terminal...",
+  "tapToPayReady": "Kontaktlose Karte oder Handy an das Gerät halten",
+  "tapToPayProcessing": "Zahlung wird verarbeitet...",
+  "tapToPaySuccess": "Zahlung genehmigt!",
+  "tapToPayFailed": "NFC-Zahlung fehlgeschlagen.",
+  "tapToPayRetry": "Erneut versuchen",
+  "tapToPaySimulated": "Simulierter Leser (Dev)",
+  "addTipTitle": "Trinkgeld hinzufügen",
+  "tipOptionalMsg": "Trinkgeld ist optional. Betrag eingeben oder Überspringen.",
+  "enterValidTipMsg": "Bitte geben Sie ein gültiges Trinkgeld ein oder wählen Sie Überspringen.",
+  "tipButton": "Trinkgeld",
+  "skipTip": "Überspringen",
+  "tipLabel": "Trinkgeld"
 }

@@ -20,6 +20,9 @@ import { getOrders, getRiderDeliveries } from './src/Redux/Reducers/Actions';
 import SplashScreen from 'react-native-splash-screen';
 import { NavigationContainer } from '@react-navigation/native';
 import { LanguageProvider } from './src/Localization/LanguageContext';
+import { StripeTerminalProvider } from '@stripe/stripe-terminal-react-native';
+import { fetchStripeConnectionToken } from './src/Services/stripeTerminal';
+import WebPosNfcListener from './src/Components/Modal/WebPosNfcListener';
 
 
 function App() {
@@ -158,13 +161,18 @@ function App() {
   };
 
   return (
-    <LanguageProvider>
-      <SafeAreaView style={{ flex: 1 }}>
-        <NavigationContainer>
-          <Navigator />
-        </NavigationContainer>
-      </SafeAreaView>
-    </LanguageProvider>
+    <StripeTerminalProvider
+      logLevel="verbose"
+      tokenProvider={fetchStripeConnectionToken}>
+      <LanguageProvider>
+        <SafeAreaView style={{ flex: 1 }}>
+          <NavigationContainer>
+            <Navigator />
+            <WebPosNfcListener />
+          </NavigationContainer>
+        </SafeAreaView>
+      </LanguageProvider>
+    </StripeTerminalProvider>
   );
 }
 

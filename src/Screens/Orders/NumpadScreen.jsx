@@ -25,6 +25,8 @@ import { Pusher } from '@pusher/pusher-websocket-react-native';
 import { Colors } from '../../../important/Colors';
 import { useLanguage } from '../../Localization/LanguageContext';
 import LogoutModal from '../../Components/Modal/LogoutModal';
+import TapToPayModal from '../../Components/Modal/TapToPayModal';
+import TipModal from '../../Components/Modal/TipModal';
 
 const CART_STORAGE_KEY = '@pos_cart_items';
 const POS_TOKEN = 'as23rlkjadsnlkcj23qkjnfsDKJcnzdfb3353ads54vd3favaeveavgbqaerbVEWDSC';
@@ -299,6 +301,18 @@ const NumpadScreen = ({ navigation }) => {
   const [isShippingEnabled, setIsShippingEnabled] = useState(false);
   const [shippingCost, setShippingCost] = useState('0.00');
   const [paymentType, setPaymentType] = useState('cash'); // 'cash' | 'online'
+  const [tipAmount, setTipAmount] = useState(0);
+  const [splitTipAmount, setSplitTipAmount] = useState(0);
+  const [tipModalState, setTipModalState] = useState({
+    visible: false,
+    mode: 'order', // 'order' | 'split'
+  });
+  const [tapToPayState, setTapToPayState] = useState({
+    visible: false,
+    mode: null, // 'order' | 'split'
+    amount: '0.00',
+    branchId: '',
+  });
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
 
 
@@ -572,7 +586,8 @@ const NumpadScreen = ({ navigation }) => {
         : typeOfOrder === 'pickup'
           ? 'Pickup'
           : 'Delivery';
-      const paymentLabel = String(payType).toLowerCase() === 'cash' ? 'Cash' : 'Online';
+      const payKey = String(payType).toLowerCase();
+      const paymentLabel = payKey === 'cash' ? 'Cash' : 'Online (NFC)';
 
       let receiptText = '';
       receiptText += `[C]<b><font size='tall'>${shopName}</font></b>\n`;
@@ -758,6 +773,26 @@ const NumpadScreen = ({ navigation }) => {
       return;
     }
 
+    if (paymentType === 'online') {
+      const { bId } = await resolveBaseUrlAndBranch();
+      const effectiveBranchId = selectedTable?.branch_id
+        ? String(selectedTable.branch_id)
+        : selectedArea?.branch_id
+          ? String(selectedArea.branch_id)
+          : String(bId);
+      setTapToPayState({
+        visible: true,
+        mode: 'order',
+        amount: String(grandTotal),
+        branchId: effectiveBranchId,
+      });
+      return;
+    }
+
+    await submitPlaceOrder(null);
+  };
+
+  const submitPlaceOrder = async (stripePaymentIntentId = null) => {
     const discNum = parseFloat(additionalDiscount) || 0;
     setIsPlacingOrder(true);
     const { bUrl, bId } = await resolveBaseUrlAndBranch();
@@ -818,8 +853,15 @@ const NumpadScreen = ({ navigation }) => {
         payment_type: paymentType,
         payment_status: 'paid',
         order_status: 'pending',
-        payment_method: paymentType === 'cash' ? 'Cash on delivery' : 'online',
+        payment_method:
+          paymentType === 'cash'
+            ? 'Cash on delivery'
+            : stripePaymentIntentId
+              ? 'Stripe Tap to Pay (NFC)'
+              : 'online',
+        ...(stripePaymentIntentId ? { stripe_payment_intent_id: stripePaymentIntentId } : {}),
         total_amount: String(grandTotal),
+        tip: (paymentType === 'online' ? tipAmount : 0).toFixed(2),
         total_netto_tax: String(nettoTotal),
         total_metto_tax: String(mettoTotal),
         additional_pos_discount: discNum.toFixed(2),
@@ -908,6 +950,7 @@ const NumpadScreen = ({ navigation }) => {
         }
         setCartItems([]);
         setAdditionalDiscount('');
+        setTipAmount(0);
         setIsShippingEnabled(false);
         setShippingCost('0.00');
         setOrderDetailsVisible(false);
@@ -2399,12 +2442,18 @@ const NumpadScreen = ({ navigation }) => {
     return { nettoTotal: netto.toFixed(2), mettoTotal: metto.toFixed(2) };
   }, [cartItems, additionalDiscount, rawCartTotal, isShippingEnabled, shippingCost, calculateItemDetails]);
 
-  const grandTotal = useMemo(() => {
+  const baseGrandTotal = useMemo(() => {
     const ship = isShippingEnabled ? (parseFloat(shippingCost) || 0) : 0;
     const disc = parseFloat(additionalDiscount) || 0;
     const finalAmt = Math.max(0, rawCartTotal + ship - (disc <= rawCartTotal ? disc : 0));
     return finalAmt.toFixed(2);
   }, [rawCartTotal, isShippingEnabled, shippingCost, additionalDiscount]);
+
+  const grandTotal = useMemo(() => {
+    const base = parseFloat(baseGrandTotal) || 0;
+    const tip = paymentType === 'online' ? (parseFloat(tipAmount) || 0) : 0;
+    return (base + tip).toFixed(2);
+  }, [baseGrandTotal, paymentType, tipAmount]);
 
   const isInvalidDiscount = useMemo(() => {
     const disc = parseFloat(additionalDiscount) || 0;
@@ -2437,6 +2486,11 @@ const NumpadScreen = ({ navigation }) => {
     }, 0);
   }, [selectedSplitItems]);
 
+  const splitPayableTotal = useMemo(() => {
+    const tip = splitPaymentType === 'online' ? (parseFloat(splitTipAmount) || 0) : 0;
+    return splitTotal + tip;
+  }, [splitTotal, splitPaymentType, splitTipAmount]);
+
   const { splitNettoTotal, splitMettoTotal } = useMemo(() => {
     let netto = 0;
     let metto = 0;
@@ -2466,6 +2520,7 @@ const NumpadScreen = ({ navigation }) => {
     }
     setSelectedSplitItems([]);
     setSplitPaymentType('cash');
+    setSplitTipAmount(0);
     setSplitModalVisible(true);
   };
 
@@ -2633,6 +2688,26 @@ const NumpadScreen = ({ navigation }) => {
       return;
     }
 
+    if (splitPaymentType === 'online') {
+      const { bId } = await resolveBaseUrlAndBranch();
+      const effectiveSplitBranchId = selectedTable?.branch_id
+        ? String(selectedTable.branch_id)
+        : selectedArea?.branch_id
+          ? String(selectedArea.branch_id)
+          : String(bId);
+      setTapToPayState({
+        visible: true,
+        mode: 'split',
+        amount: splitPayableTotal.toFixed(2),
+        branchId: effectiveSplitBranchId,
+      });
+      return;
+    }
+
+    await submitPlaceSplitOrder(null);
+  };
+
+  const submitPlaceSplitOrder = async (stripePaymentIntentId = null) => {
     setIsPlacingSplitOrder(true);
     try {
       const { bUrl, bId } = await resolveBaseUrlAndBranch();
@@ -2682,8 +2757,15 @@ const NumpadScreen = ({ navigation }) => {
         payment_type: splitPaymentType,
         payment_status: 'paid',
         order_status: 'pending',
-        payment_method: splitPaymentType === 'cash' ? 'Cash on delivery' : 'online',
-        total_amount: splitTotal.toFixed(2),
+        payment_method:
+          splitPaymentType === 'cash'
+            ? 'Cash on delivery'
+            : stripePaymentIntentId
+              ? 'Stripe Tap to Pay (NFC)'
+              : 'online',
+        ...(stripePaymentIntentId ? { stripe_payment_intent_id: stripePaymentIntentId } : {}),
+        total_amount: splitPayableTotal.toFixed(2),
+        tip: (splitPaymentType === 'online' ? splitTipAmount : 0).toFixed(2),
         total_netto_tax: splitNettoTotal,
         total_metto_tax: splitMettoTotal,
         additional_pos_discount: '0.00',
@@ -2740,8 +2822,9 @@ const NumpadScreen = ({ navigation }) => {
           deliveryAmt: 0,
           tax7Amt: splitNettoTotal,
           tax19Amt: splitMettoTotal,
-          totalAmt: splitTotal.toFixed(2),
+          totalAmt: splitPayableTotal.toFixed(2),
         });
+        setSplitTipAmount(0);
 
         // Calculate remaining items
         const remainingItems = cartItems
@@ -3287,7 +3370,10 @@ const NumpadScreen = ({ navigation }) => {
                   <View style={styles.paymentTypeRow}>
                     <TouchableOpacity
                       style={[styles.paymentTypeBtn, paymentType === 'cash' && styles.paymentTypeBtnActive]}
-                      onPress={() => setPaymentType('cash')}>
+                      onPress={() => {
+                        setPaymentType('cash');
+                        setTipAmount(0);
+                      }}>
                       <MaterialCommunityIcons
                         name="cash"
                         size={14}
@@ -3299,7 +3385,10 @@ const NumpadScreen = ({ navigation }) => {
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={[styles.paymentTypeBtn, paymentType === 'online' && styles.paymentTypeBtnActive]}
-                      onPress={() => setPaymentType('online')}>
+                      onPress={() => {
+                        setPaymentType('online');
+                        setTipModalState({ visible: true, mode: 'order' });
+                      }}>
                       <MaterialCommunityIcons
                         name="credit-card-outline"
                         size={14}
@@ -3312,6 +3401,11 @@ const NumpadScreen = ({ navigation }) => {
                   </View>
 
                   <View style={styles.grandTotalWrap}>
+                    {paymentType === 'online' && tipAmount > 0 && (
+                      <Text style={styles.tipBadgeText}>
+                        +{t('tipLabel')} €{tipAmount.toFixed(2)}{' '}
+                      </Text>
+                    )}
                     <Text style={styles.grandTotalLabel}>{t('total')}: </Text>
                     <Text style={styles.grandTotalVal}>€{grandTotal}</Text>
                   </View>
@@ -4356,7 +4450,10 @@ const NumpadScreen = ({ navigation }) => {
                 <View style={styles.splitPaymentBtns}>
                   <TouchableOpacity
                     style={[styles.splitPaymentBtn, splitPaymentType === 'cash' && styles.splitPaymentBtnActive]}
-                    onPress={() => setSplitPaymentType('cash')}>
+                    onPress={() => {
+                      setSplitPaymentType('cash');
+                      setSplitTipAmount(0);
+                    }}>
                     <MaterialCommunityIcons
                       name="cash"
                       size={14}
@@ -4368,7 +4465,10 @@ const NumpadScreen = ({ navigation }) => {
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.splitPaymentBtn, splitPaymentType === 'online' && styles.splitPaymentBtnActive]}
-                    onPress={() => setSplitPaymentType('online')}>
+                    onPress={() => {
+                      setSplitPaymentType('online');
+                      setTipModalState({ visible: true, mode: 'split' });
+                    }}>
                     <MaterialCommunityIcons
                       name="credit-card-outline"
                       size={14}
@@ -4388,8 +4488,13 @@ const NumpadScreen = ({ navigation }) => {
                   <Text style={styles.splitTaxText}>{t('vat19')} €{splitMettoTotal}</Text>
                 </View>
                 <View style={styles.splitTotalCol}>
+                  {splitPaymentType === 'online' && splitTipAmount > 0 && (
+                    <Text style={styles.tipBadgeText}>
+                      +{t('tipLabel')} €{splitTipAmount.toFixed(2)}
+                    </Text>
+                  )}
                   <Text style={styles.splitTotalLabel}>{t('splitTotal')}</Text>
-                  <Text style={styles.splitTotalVal}>€{splitTotal.toFixed(2)}</Text>
+                  <Text style={styles.splitTotalVal}>€{splitPayableTotal.toFixed(2)}</Text>
                 </View>
               </View>
 
@@ -4407,7 +4512,7 @@ const NumpadScreen = ({ navigation }) => {
                   <>
                     <MaterialCommunityIcons name="check-circle-outline" size={18} color="#fff" />
                     <Text style={styles.splitSubmitBtnText}>
-                      {t('placeSplitOrder')} • €{splitTotal.toFixed(2)}
+                      {t('placeSplitOrder')} • €{splitPayableTotal.toFixed(2)}
                     </Text>
                   </>
                 )}
@@ -4419,6 +4524,52 @@ const NumpadScreen = ({ navigation }) => {
       <LogoutModal
         modalVisible={logoutModalVisible}
         setModalVisible={() => setLogoutModalVisible(false)}
+      />
+      <TipModal
+        visible={tipModalState.visible}
+        baseAmount={
+          tipModalState.mode === 'split'
+            ? splitTotal.toFixed(2)
+            : baseGrandTotal
+        }
+        initialTip={tipModalState.mode === 'split' ? splitTipAmount : tipAmount}
+        onConfirmTip={amt => {
+          if (tipModalState.mode === 'split') {
+            setSplitTipAmount(amt);
+          } else {
+            setTipAmount(amt);
+          }
+          setTipModalState(prev => ({ ...prev, visible: false }));
+        }}
+        onSkip={() => {
+          if (tipModalState.mode === 'split') {
+            setSplitTipAmount(0);
+          } else {
+            setTipAmount(0);
+          }
+          setTipModalState(prev => ({ ...prev, visible: false }));
+        }}
+        onClose={() => setTipModalState(prev => ({ ...prev, visible: false }))}
+      />
+      <TapToPayModal
+        visible={tapToPayState.visible}
+        amount={tapToPayState.amount}
+        branchId={tapToPayState.branchId}
+        description={
+          selectedTable
+            ? `Table ${selectedTable.table_name || selectedTable.id}`
+            : `POS ${orderType}`
+        }
+        onCancel={() => setTapToPayState(prev => ({ ...prev, visible: false }))}
+        onSuccess={paymentIntentId => {
+          const mode = tapToPayState.mode;
+          setTapToPayState(prev => ({ ...prev, visible: false }));
+          if (mode === 'split') {
+            submitPlaceSplitOrder(paymentIntentId);
+          } else {
+            submitPlaceOrder(paymentIntentId);
+          }
+        }}
       />
     </SafeAreaView>
   );
@@ -4887,6 +5038,11 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#64748b',
     marginRight: 4,
+  },
+  tipBadgeText: {
+    fontSize: 11,
+    color: '#16a34a',
+    fontWeight: '700',
   },
   grandTotalVal: {
     fontSize: 16,
