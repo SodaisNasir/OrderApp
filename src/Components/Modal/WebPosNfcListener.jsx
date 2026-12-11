@@ -14,29 +14,66 @@ const PUSHER_CLUSTER = 'mt1';
 
 const WebPosNfcListener = () => {
   const reduxUser = useSelector(state => state?.auth?.userDetails);
+  const reduxAccount = useSelector(state => state?.auth?.GetAccount);
   const reduxUserRef = useRef(reduxUser);
   reduxUserRef.current = reduxUser;
+  const reduxAccountRef = useRef(reduxAccount);
+  reduxAccountRef.current = reduxAccount;
 
   const [nfcRequest, setNfcRequest] = useState(null);
   const isBusyRef = useRef(false);
 
-  const getLoggedInUserId = useCallback(async () => {
+  const getLoggedInIdentity = useCallback(async () => {
+    let userId = null;
+    let branchId = null;
+
     const rUser = reduxUserRef.current;
-    if (rUser && (rUser.id != null || rUser.user_id != null)) {
-      return String(rUser.id ?? rUser.user_id);
-    }
-    try {
-      const stored = await AsyncStorage.getItem('user');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed && (parsed.id != null || parsed.user_id != null)) {
-          return String(parsed.id ?? parsed.user_id);
-        }
+    if (rUser) {
+      if (rUser.id != null || rUser.user_id != null) {
+        userId = String(rUser.id ?? rUser.user_id);
       }
-    } catch (e) {
-      // Ignore storage error
+      if (rUser.branch_id != null) {
+        branchId = String(rUser.branch_id);
+      }
     }
-    return null;
+
+    const rAcc = reduxAccountRef.current;
+    if (!branchId && rAcc?.branch_id != null) {
+      branchId = String(rAcc.branch_id);
+    }
+
+    if (!userId || !branchId) {
+      try {
+        const stored = await AsyncStorage.getItem('user');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (!userId && (parsed?.id != null || parsed?.user_id != null)) {
+            userId = String(parsed.id ?? parsed.user_id);
+          }
+          if (!branchId && parsed?.branch_id != null) {
+            branchId = String(parsed.branch_id);
+          }
+        }
+      } catch (e) {
+        // Ignore storage error
+      }
+    }
+
+    if (!branchId) {
+      try {
+        const authStr = await AsyncStorage.getItem('AuthDetails');
+        if (authStr) {
+          const authParsed = JSON.parse(authStr);
+          if (authParsed?.branch_id != null) {
+            branchId = String(authParsed.branch_id);
+          }
+        }
+      } catch (e) {
+        // Ignore storage error
+      }
+    }
+
+    return { userId, branchId };
   }, []);
 
   const handlePusherEvent = useCallback(
@@ -65,7 +102,8 @@ const WebPosNfcListener = () => {
         return;
       }
 
-      const loggedInUserId = await getLoggedInUserId();
+      const { userId: loggedInUserId, branchId: loggedInBranchId } =
+        await getLoggedInIdentity();
       if (
         !loggedInUserId ||
         payload.mobile_user_id == null ||
@@ -75,6 +113,19 @@ const WebPosNfcListener = () => {
           '[WebPosNfc] Ignored: user_id mismatch',
           loggedInUserId,
           payload?.mobile_user_id,
+        );
+        return;
+      }
+
+      if (
+        !loggedInBranchId ||
+        payload.branch_id == null ||
+        String(loggedInBranchId) !== String(payload.branch_id)
+      ) {
+        console.log(
+          '[WebPosNfc] Ignored: branch_id mismatch',
+          loggedInBranchId,
+          payload?.branch_id,
         );
         return;
       }
@@ -94,7 +145,7 @@ const WebPosNfcListener = () => {
         grand_total: grandTotal,
       });
     },
-    [getLoggedInUserId],
+    [getLoggedInIdentity],
   );
 
   useEffect(() => {
@@ -112,7 +163,7 @@ const WebPosNfcListener = () => {
 
     const ensurePusherSubscribed = async () => {
       try {
-        const loggedInUserId = await getLoggedInUserId();
+        const { userId: loggedInUserId } = await getLoggedInIdentity();
         if (!loggedInUserId || !mounted) {
           return;
         }
@@ -172,9 +223,9 @@ const WebPosNfcListener = () => {
       mounted = false;
       clearInterval(watchdog);
     };
-  }, [getLoggedInUserId, handlePusherEvent, reduxUser]);
+  }, [getLoggedInIdentity, handlePusherEvent, reduxUser]);
 
-  const sendPaymentSuccessPush = async requestData => {
+  const sendPaymentStatusPush = async (requestData, status) => {
     try {
       const bUrl = await resolveStripeBaseUrl();
       const formData = new FormData();
@@ -183,7 +234,7 @@ const WebPosNfcListener = () => {
       formData.append('mobile_user_id', String(requestData.mobile_user_id ?? ''));
       formData.append('order_total', String(requestData.order_total ?? 0));
       formData.append('tip', String(requestData.tip ?? 0));
-      formData.append('status', 'paid');
+      formData.append('status', status);
 
       const res = await fetch(`${bUrl}/API/POS/send_payment_success_push.php`, {
         method: 'POST',
@@ -196,6 +247,11 @@ const WebPosNfcListener = () => {
         data = JSON.parse(text);
       } catch (e) {
         // Non-JSON response
+      }
+
+      if (status !== 'paid') {
+        Toast.show('Payment cancelled.', Toast.SHORT);
+        return;
       }
 
       if (res.ok && (data?.status === true || data?.status === 'true' || !data?.error)) {
@@ -215,10 +271,12 @@ const WebPosNfcListener = () => {
         );
       }
     } catch (err) {
-      Alert.alert(
-        'Network Error',
-        'NFC payment succeeded, but failed to notify Web POS server.',
-      );
+      if (status === 'paid') {
+        Alert.alert(
+          'Network Error',
+          'NFC payment succeeded, but failed to notify Web POS server.',
+        );
+      }
     }
   };
 
@@ -232,16 +290,20 @@ const WebPosNfcListener = () => {
           ? `Web POS NFC (Branch ${nfcRequest.branch_id})`
           : 'Web POS NFC'
       }
-      onCancel={() => {
+      onCancel={async () => {
+        const currentReq = nfcRequest;
         setNfcRequest(null);
         isBusyRef.current = false;
+        if (currentReq) {
+          await sendPaymentStatusPush(currentReq, 'cancelled');
+        }
       }}
       onSuccess={async () => {
         const currentReq = nfcRequest;
         setNfcRequest(null);
         isBusyRef.current = false;
         if (currentReq) {
-          await sendPaymentSuccessPush(currentReq);
+          await sendPaymentStatusPush(currentReq, 'paid');
         }
       }}
     />

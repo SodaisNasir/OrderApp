@@ -951,6 +951,7 @@ const NumpadScreen = ({ navigation }) => {
         setCartItems([]);
         setAdditionalDiscount('');
         setTipAmount(0);
+        setPaymentType('cash');
         setIsShippingEnabled(false);
         setShippingCost('0.00');
         setOrderDetailsVisible(false);
@@ -2825,6 +2826,7 @@ const NumpadScreen = ({ navigation }) => {
           totalAmt: splitPayableTotal.toFixed(2),
         });
         setSplitTipAmount(0);
+        setSplitPaymentType('cash');
 
         // Calculate remaining items
         const remainingItems = cartItems
@@ -4453,6 +4455,7 @@ const NumpadScreen = ({ navigation }) => {
                     onPress={() => {
                       setSplitPaymentType('cash');
                       setSplitTipAmount(0);
+        setSplitPaymentType('cash');
                     }}>
                     <MaterialCommunityIcons
                       name="cash"
@@ -4544,6 +4547,7 @@ const NumpadScreen = ({ navigation }) => {
         onSkip={() => {
           if (tipModalState.mode === 'split') {
             setSplitTipAmount(0);
+        setSplitPaymentType('cash');
           } else {
             setTipAmount(0);
           }
